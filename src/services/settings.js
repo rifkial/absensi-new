@@ -85,6 +85,12 @@ const DEFAULTS = {
   login_free_attempts: '5',
   login_lock_threshold: '10',
   login_lock_seconds: '900',
+
+  // Fingerspot Cloud Developer API (opsional, terpisah dari FkWeb lokal)
+  fingerspot_cloud_enabled: 'false',
+  fingerspot_cloud_api_url: 'https://developer.fingerspot.io/api',
+  fingerspot_cloud_token: '',
+  fingerspot_cloud_webhook_secret: '',
 };
 
 /**
@@ -297,6 +303,12 @@ function normalize(payload = {}) {
   intText('login_free_attempts', 1, 100, 5);
   intText('login_lock_threshold', 1, 1000, 10);
   intText('login_lock_seconds', 30, 86400, 900);
+
+  // Fingerspot Cloud Developer API
+  boolKey('fingerspot_cloud_enabled');
+  text('fingerspot_cloud_api_url', 255, DEFAULTS.fingerspot_cloud_api_url);
+  text('fingerspot_cloud_token', 500);
+  text('fingerspot_cloud_webhook_secret', 200);
 
   // Jaga-jaga: cek in < cek out kecuali shift lintas malam yang diizinkan.
   if (out.global_check_in && out.global_check_out) {

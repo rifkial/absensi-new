@@ -15,6 +15,8 @@ const { ZkTcpClient } = require('../devices/zkteco4370/client');
 const { mapPinsToEmployees } = require('../devices/zkteco4370/adapter');
 const db = require('../db/pool');
 const config = require('../config');
+const employeesService = require('../services/employees');
+const audit = require('../services/audit');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
@@ -222,6 +224,73 @@ router.get(
         users: data,
       },
     });
+  })
+);
+
+/** Kirim user ke mesin (PIN/nama). Saat ini: FkWeb lokal (best effort, tergantung firmware). */
+router.post(
+  '/:id/push-user',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const device = await devices.getOrFail(Number(req.params.id));
+    const adapter = devicesRegistry.getAdapter(device.protocol);
+    if (typeof adapter.setUser !== 'function') {
+      throw badRequest(`Protokol "${device.protocol}" belum mendukung kirim user ke mesin. Gunakan FkWeb lokal (jika firmware mendukung) atau Fingerspot Cloud API.`);
+    }
+
+    let payload = req.body || {};
+    // Bisa kirim dari employee_id agar PIN/nama konsisten dengan master karyawan.
+    if (payload.employee_id) {
+      const emp = await employeesService.getOrFail(Number(payload.employee_id));
+      const pin = String(emp.device_user_id || '').trim();
+      if (!pin) throw badRequest(`Karyawan ${emp.name} belum punya PIN Mesin (device_user_id).`);
+      payload = {
+        ...payload,
+        pin,
+        name: payload.name || emp.name,
+        privilege: payload.privilege ?? 0,
+      };
+    }
+
+    const result = await adapter.setUser(device, payload);
+
+    await audit.record({
+      userId: req.user.id,
+      ip: audit.ipOf(req),
+      action: 'device.push_user',
+      entity: 'devices',
+      entityId: device.id,
+      detail: { device: device.name, protocol: device.protocol, pin: payload.pin, name: payload.name, result },
+    });
+
+    res.json({ ok: true, ...result });
+  })
+);
+
+/** Hapus user dari mesin. */
+router.post(
+  '/:id/delete-user',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const device = await devices.getOrFail(Number(req.params.id));
+    const adapter = devicesRegistry.getAdapter(device.protocol);
+    if (typeof adapter.deleteUser !== 'function') {
+      throw badRequest(`Protokol "${device.protocol}" belum mendukung hapus user dari mesin.`);
+    }
+    const pin = String(req.body?.pin || '').trim();
+    if (!pin) throw badRequest('pin wajib diisi.');
+    const result = await adapter.deleteUser(device, { pin });
+
+    await audit.record({
+      userId: req.user.id,
+      ip: audit.ipOf(req),
+      action: 'device.delete_user',
+      entity: 'devices',
+      entityId: device.id,
+      detail: { device: device.name, protocol: device.protocol, pin, result },
+    });
+
+    res.json({ ok: true, ...result });
   })
 );
 

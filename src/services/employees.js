@@ -213,10 +213,15 @@ function normalizeQuota(value) {
   return parsed;
 }
 
-/** Pastikan kode karyawan & PIN unik sebelum insert. */
+/**
+ * Pastikan kode karyawan & PIN unik.
+ * Jika bentrok dengan karyawan berstatus resign yang sudah diarsip
+ * (soft-delete karena punya riwayat log), bebaskan kode/PIN lama agar
+ * nilai bisa dipakai ulang tanpa merusak riwayat karyawan lama.
+ */
 async function assertUnique(employeeCode, deviceUserId, excludeId = null) {
   const rows = await db.queryAll(
-    `SELECT id, employee_code, device_user_id
+    `SELECT id, employee_code, device_user_id, status
        FROM employees
       WHERE (employee_code = ? ${excludeId ? 'AND id <> ?' : ''})
          OR (device_user_id IS NOT NULL AND device_user_id = ? ${excludeId ? 'AND id <> ?' : ''})`,
@@ -224,11 +229,33 @@ async function assertUnique(employeeCode, deviceUserId, excludeId = null) {
   );
 
   for (const row of rows) {
+    // "Dihapus" pada karyawan yang punya riwayat log = diarsipkan (status resign).
+    // Bebaskan kode/PIN arsip supaya nilai bisa dipakai ulang tanpa merusak riwayat.
+    const archived = row.status === 'resign';
+
     if (row.employee_code === employeeCode) {
-      throw conflict(`Kode karyawan "${employeeCode}" sudah dipakai oleh karyawan lain.`);
+      if (archived) {
+        const suffix = `__arsip__${row.id}`;
+        const freed = `${String(employeeCode).slice(0, Math.max(1, 30 - suffix.length))}${suffix}`;
+        await db.execute('UPDATE employees SET employee_code = ? WHERE id = ?', [freed, row.id]);
+        row.employee_code = freed;
+      } else {
+        throw conflict(
+          `Kode karyawan "${employeeCode}" sudah dipakai oleh karyawan lain (status: ${row.status || 'aktif'}). ` +
+          'Ubah kode karyawan lama atau hapus/nonaktifkan dulu.'
+        );
+      }
     }
+
     if (deviceUserId && row.device_user_id === deviceUserId) {
-      throw conflict(`PIN mesin "${deviceUserId}" sudah dipakai oleh karyawan lain.`);
+      if (archived) {
+        await db.execute('UPDATE employees SET device_user_id = NULL WHERE id = ?', [row.id]);
+        row.device_user_id = null;
+      } else {
+        throw conflict(
+          `PIN mesin "${deviceUserId}" sudah dipakai oleh karyawan lain (status: ${row.status || 'aktif'}).`
+        );
+      }
     }
   }
 }

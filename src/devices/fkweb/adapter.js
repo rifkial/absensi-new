@@ -12,7 +12,7 @@ const {
   mapVerifyCode,
 } = require('./codec');
 const { CommandQueue } = require('./queue');
-const { COMMANDS, setTimeParam } = require('./commands');
+const { COMMANDS, setTimeParam, getUserInfoParam, setUserParam, deleteUserParam } = require('./commands');
 
 const queue = new CommandQueue();
 
@@ -166,7 +166,19 @@ const fkwebAdapter = {
 
     try {
       const result = await queue.enqueue(devId, COMMANDS.GET_LOG_DATA, Buffer.alloc(0), 120000);
-      if (result.returnCode && result.returnCode !== 'OK') {
+      const code = String(result.returnCode || 'OK').toUpperCase();
+      if (code && code !== 'OK') {
+        // Mesin bisa mengembalikan NO_DATA saat belum ada log.
+        if (code.includes('NO_DATA') || code.includes('NO_LOG') || code.includes('EMPTY')) {
+          return {
+            ok: true,
+            fetched: 0,
+            inserted: 0,
+            duplicated: 0,
+            unmatched: 0,
+            message: 'Tidak ada log di mesin (NO_DATA).',
+          };
+        }
         throw new Error(`Mesin menolak GET_LOG_DATA: ${result.returnCode}`);
       }
 
@@ -187,7 +199,7 @@ const fkwebAdapter = {
     }
   },
 
-  /** Daftar PIN user di mesin (nama tidak tersedia di GET_USER_ID_LIST). */
+  /** Daftar PIN user di mesin (nama tidak selalu tersedia di GET_USER_ID_LIST). */
   async listUsers(device) {
     const devId = device.serial_number;
     if (!devId) throw new Error('Serial Number / Cloud ID mesin belum diisi.');
@@ -198,22 +210,106 @@ const fkwebAdapter = {
     }
 
     const result = await queue.enqueue(devId, COMMANDS.GET_USER_ID_LIST, Buffer.alloc(0), 120000);
-    if (result.returnCode && result.returnCode !== 'OK') {
+    const code = String(result.returnCode || 'OK').toUpperCase();
+    if (code && code !== 'OK') {
+      // Beberapa firmware mengembalikan ERROR_NO_DATA saat belum ada user.
+      if (code.includes('NO_DATA') || code.includes('NO_USER') || code.includes('EMPTY')) {
+        return [];
+      }
       throw new Error(`Mesin menolak GET_USER_ID_LIST: ${result.returnCode}`);
     }
 
     const recordSize = Number(result.json?.one_user_id_size) || 36;
     const users = parseUserEntries(result.bins?.[0], recordSize);
 
-    return users.map((u) => ({
-      uid: null,
-      deviceUserId: u.deviceUserId,
-      name: null,
-      cardNo: null,
-      role: u.manager ? 'manager' : 'user',
-      active: u.active,
-      enrolled: u.enrolled,
-    }));
+    // Coba ambil nama user per PIN (best effort; firmware bisa tidak mendukung).
+    const enriched = [];
+    for (const u of users.slice(0, 200)) {
+      let name = null;
+      let cardNo = null;
+      try {
+        const info = await queue.enqueue(devId, COMMANDS.GET_USER_INFO, getUserInfoParam(u.deviceUserId), 15000);
+        if (!info.returnCode || info.returnCode === 'OK') {
+          const payload = info.json || {};
+          name = payload.name || payload.user_name || payload.user?.name || null;
+          cardNo = payload.card || payload.card_no || payload.user?.card || null;
+        }
+      } catch {
+        // abaikan; nama memang tidak selalu tersedia
+      }
+      enriched.push({
+        uid: null,
+        deviceUserId: u.deviceUserId,
+        name: name ? String(name).trim() || null : null,
+        cardNo: cardNo ? String(cardNo).trim() || null : null,
+        role: u.manager ? 'manager' : 'user',
+        active: u.active,
+        enrolled: u.enrolled,
+      });
+    }
+
+    return enriched;
+  },
+
+  /** Kirim user (PIN/nama) ke mesin FkWeb. Dukungan tergantung firmware. */
+  async setUser(device, { pin, name, privilege = 0, password = '', card = '' } = {}) {
+    const devId = device.serial_number;
+    if (!devId) throw new Error('Serial Number / Cloud ID mesin belum diisi.');
+    const pinStr = String(pin || '').trim();
+    const nameStr = String(name || '').trim();
+    if (!pinStr) throw new Error('PIN / user_id wajib diisi.');
+    if (!nameStr) throw new Error('Nama user wajib diisi.');
+
+    const live = liveDevices.get(devId);
+    if (!live || Date.now() - live.lastSeenAt.getTime() > 2 * 60 * 1000) {
+      throw new Error('Mesin belum terhubung ke server FkWeb; perintah tidak bisa dikirim.');
+    }
+
+    // Coba beberapa nama perintah karena berbeda antar firmware/seri.
+    const candidates = [COMMANDS.SET_USER_INFO, 'SET_USERINFO', 'SET_USER'];
+    let lastErr = null;
+    for (const cmd of candidates) {
+      try {
+        const result = await queue.enqueue(devId, cmd, setUserParam({ pin: pinStr, name: nameStr, privilege, password, card, enabled: 1 }), 30000);
+        const code = String(result.returnCode || 'OK').toUpperCase();
+        if (code === 'OK' || code === '0' || code === 'SUCCESS') {
+          return { ok: true, message: `User ${pinStr} (${nameStr}) berhasil dikirim ke mesin (${cmd}).`, command: cmd, result: result.json || null };
+        }
+        lastErr = new Error(`Mesin menolak ${cmd}: ${result.returnCode || 'UNKNOWN'}`);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw new Error(lastErr?.message || 'Gagal mengirim user ke mesin FkWeb. Firmware mungkin tidak mendukung perintah set user.');
+  },
+
+  /** Hapus user dari mesin FkWeb. Dukungan tergantung firmware. */
+  async deleteUser(device, { pin } = {}) {
+    const devId = device.serial_number;
+    if (!devId) throw new Error('Serial Number / Cloud ID mesin belum diisi.');
+    const pinStr = String(pin || '').trim();
+    if (!pinStr) throw new Error('PIN / user_id wajib diisi.');
+
+    const live = liveDevices.get(devId);
+    if (!live || Date.now() - live.lastSeenAt.getTime() > 2 * 60 * 1000) {
+      throw new Error('Mesin belum terhubung ke server FkWeb; perintah tidak bisa dikirim.');
+    }
+
+    const candidates = [COMMANDS.DELETE_USER, COMMANDS.DELETE_USERINFO, 'DEL_USER'];
+    let lastErr = null;
+    for (const cmd of candidates) {
+      try {
+        const result = await queue.enqueue(devId, cmd, deleteUserParam({ pin: pinStr }), 30000);
+        const code = String(result.returnCode || 'OK').toUpperCase();
+        if (code === 'OK' || code === '0' || code === 'SUCCESS') {
+          return { ok: true, message: `User PIN ${pinStr} berhasil dihapus dari mesin (${cmd}).`, command: cmd, result: result.json || null };
+        }
+        lastErr = new Error(`Mesin menolak ${cmd}: ${result.returnCode || 'UNKNOWN'}`);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw new Error(lastErr?.message || 'Gagal menghapus user dari mesin FkWeb. Firmware mungkin tidak mendukung perintah delete user.');
   },
 
   queue,

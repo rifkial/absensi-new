@@ -23,6 +23,7 @@ const backupRoutes = require('./routes/backup');
 const meRoutes = require('./routes/me');
 const masterRoutes = require('./routes/master');
 const payrollRoutes = require('./routes/payroll');
+const fingerspotCloudRoutes = require('./routes/fingerspotCloud');
 
 /**
  * Aplikasi HTTP utama (port 3000).
@@ -162,6 +163,7 @@ function createApp() {
   app.use('/api/me', meRoutes);
   app.use('/api/master', masterRoutes);
   app.use('/api/payroll', payrollRoutes);
+  app.use('/api/fingerspot-cloud', fingerspotCloudRoutes);
 
   // Frontend
   const publicDir = path.isAbsolute(config.server.publicDir)

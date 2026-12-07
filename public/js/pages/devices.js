@@ -247,9 +247,10 @@
         var cls = s === 'success' ? 'success' : (s === 'running' ? 'running' : 'failed');
         return '<span class="badge ' + cls + '">' + esc(s) + '</span>';
       } },
-      { key: 'record_count', label: 'Log Dibaca', align: 'right', render: function (r) { return App.formatNumber(r.record_count); } },
-      { key: 'inserted_count', label: 'Baru', align: 'right', render: function (r) { return App.formatNumber(r.inserted_count); } },
-      { key: 'duplicated_count', label: 'Duplikat', align: 'right', render: function (r) { return App.formatNumber(r.duplicated_count); } },
+      { key: 'fetched', label: 'Log Dibaca', align: 'right', render: function (r) { return App.formatNumber(r.fetched != null ? r.fetched : r.record_count); } },
+      { key: 'inserted', label: 'Baru', align: 'right', render: function (r) { return App.formatNumber(r.inserted != null ? r.inserted : r.inserted_count); } },
+      { key: 'duplicated', label: 'Duplikat', align: 'right', render: function (r) { return App.formatNumber(r.duplicated != null ? r.duplicated : r.duplicated_count); } },
+      { key: 'unmatched', label: 'PIN Tak Cocok', align: 'right', render: function (r) { return App.formatNumber(r.unmatched != null ? r.unmatched : r.unmatched_count); } },
       { key: 'message', label: 'Pesan', render: function (r) {
         return r.message ? '<span class="small muted">' + esc(String(r.message).slice(0, 60)) + '</span>' : '<span class="faint">-</span>';
       } },
@@ -729,42 +730,629 @@
     if (!App.perm('devices:sync')) return;
 
     App.modal({
-      title: 'User pada Mesin: ' + device.name,
+      title: 'Daftar User Mesin: ' + device.name,
       size: 'wide',
-      bodyHtml: '<div id="usersBox">' + App.loading('Membaca daftar user dari mesin...') + '</div>',
+      bodyHtml:
+        '<div class="callout small">Untuk FkWeb lokal, pengiriman user ke mesin bersifat <strong>best effort</strong> (tergantung firmware). Enroll sidik jari tetap dilakukan di mesin. Untuk Fingerspot Cloud API, gunakan tombol Cloud (butuh token di Pengaturan).</div>' +
+        '<div class="row" style="margin:10px 0;gap:8px;flex-wrap:wrap">' +
+          '<button class="btn sm" id="btnPushEmployee">Kirim Karyawan ke Mesin (FkWeb)</button>' +
+          '<button class="btn sm" id="btnCloudSetUser">Kirim User via Cloud API</button>' +
+          '<button class="btn sm" id="btnCloudRegOnline">Reg Online via Cloud API</button>' +
+          '<button class="btn sm" id="btnCloudSetTime">Set Waktu (Cloud)</button>' +
+          '<button class="btn sm danger" id="btnCloudRestart">Restart Mesin (Cloud)</button>' +
+        '</div>' +
+        '<div id="usersBox">' + App.loading('Membaca daftar user dari mesin...') + '</div>',
       actions: [{ label: 'Tutup' }],
       onMount: function (el) {
         var target = el.querySelector('#usersBox');
-        api.get('/devices/' + device.id + '/users')
-          .then(function (res) {
-            var d = res.data || {};
-            var users = d.users || [];
+        var state = { all: [], q: '', match: 'all', page: 1, perPage: 20, selected: {} };
 
-            target.innerHTML =
-              '<div class="callout' + (d.unmatched > 0 ? ' warning' : ' success') + '">' +
-                '<strong>' + App.formatNumber(d.total) + ' user di mesin</strong>' +
-                'Tercocok: ' + App.formatNumber(d.matched) +
-                ' | Belum tercocok: ' + App.formatNumber(d.unmatched) +
-                (d.unmatched > 0
-                  ? '<br>PIN yang belum tercocok tidak akan dihitung sebagai absensi. Tambahkan karyawan dengan PIN yang sama, atau ubah PIN di mesin.'
-                  : '') +
-              '</div>' +
-              App.table([
-                { key: 'device_user_id', label: 'PIN Mesin', mono: true },
-                { key: 'name_on_device', label: 'Nama di Mesin' },
-                { key: 'card_no', label: 'No. Kartu', mono: true },
-                { key: 'matched', label: 'Pencocokan', render: function (r) {
-                  return r.matched
-                    ? '<span class="badge success">' + esc(r.employee.employee_code) + ' - ' + esc(r.employee.name) + '</span>'
-                    : '<span class="badge failed">Belum ada karyawan</span>';
-                } },
-              ], users, { empty: 'Mesin tidak memiliki user.', emptyIcon: '&#128101;' });
-          })
-          .catch(function (err) {
-            target.innerHTML = '<div class="empty-state"><div class="big">&#9888;</div><div>' + esc(err.message) + '</div></div>';
+        function getFiltered() {
+          var q = String(state.q || '').toLowerCase().trim();
+          return state.all.filter(function (u) {
+            if (state.match === 'matched' && !u.matched) return false;
+            if (state.match === 'unmatched' && u.matched) return false;
+            if (!q) return true;
+            var hay = [
+              u.device_user_id,
+              u.name_on_device,
+              u.card_no,
+              u.matched && u.employee ? u.employee.employee_code : '',
+              u.matched && u.employee ? u.employee.name : ''
+            ].join(' ').toLowerCase();
+            return hay.indexOf(q) !== -1;
           });
+        }
+
+        function render() {
+          target.innerHTML = App.loading('Membaca daftar user dari mesin...');
+          api.get('/devices/' + device.id + '/users')
+            .then(function (res) {
+              var d = res.data || {};
+              state.all = d.users || [];
+              var keep = {};
+              state.all.forEach(function (u) { if (state.selected[u.device_user_id]) keep[u.device_user_id] = true; });
+              state.selected = keep;
+              renderTable(d);
+            })
+            .catch(function (err) {
+              target.innerHTML = '<div class="empty-state"><div class="big">&#9888;</div><div>' + esc(err.message) + '</div></div>';
+            });
+        }
+
+        function renderTable(meta) {
+          var filtered = getFiltered();
+          var totalPages = Math.max(1, Math.ceil(filtered.length / state.perPage));
+          if (state.page > totalPages) state.page = totalPages;
+          if (state.page < 1) state.page = 1;
+          var start = (state.page - 1) * state.perPage;
+          var pageRows = filtered.slice(start, start + state.perPage);
+          var selectedCount = Object.keys(state.selected).length;
+          var allPageChecked = pageRows.length > 0 && pageRows.every(function (u) { return !!state.selected[u.device_user_id]; });
+
+          var summary =
+            '<div class="callout' + ((meta && meta.unmatched > 0) ? ' warning' : ' success') + '">' +
+              '<strong>' + App.formatNumber((meta && meta.total) || state.all.length) + ' user di mesin</strong> ' +
+              'Tercocok: ' + App.formatNumber((meta && meta.matched) || 0) +
+              ' | Belum tercocok: ' + App.formatNumber((meta && meta.unmatched) || 0) +
+              ((meta && meta.unmatched > 0) ? '<br>PIN yang belum tercocok tidak akan dihitung sebagai absensi.' : '') +
+            '</div>';
+
+          var controls =
+            '<div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0;align-items:end">' +
+              '<div class="field" style="min-width:220px;flex:1"><label>Cari (PIN/Nama/Kode/Nama Karyawan)</label><input id="fuQ" value="' + esc(state.q) + '" placeholder="Ketik filter..."></div>' +
+              '<div class="field" style="min-width:170px"><label>Status Cocok</label><select id="fuMatch">' +
+                '<option value="all"' + (state.match==='all'?' selected':'') + '>Semua</option>' +
+                '<option value="matched"' + (state.match==='matched'?' selected':'') + '>Tercocok</option>' +
+                '<option value="unmatched"' + (state.match==='unmatched'?' selected':'') + '>Belum Tercocok</option>' +
+              '</select></div>' +
+              '<div class="field" style="width:120px"><label>Per halaman</label><select id="fuPer">' +
+                [10,20,50,100].map(function(n){ return '<option value="'+n+'"' + (state.perPage===n?' selected':'') + '>'+n+'</option>'; }).join('') +
+              '</select></div>' +
+              '<div class="field" style="width:auto"><label>&nbsp;</label><button class="btn sm" id="fuReset" type="button">Reset</button></div>' +
+            '</div>';
+
+          var bulk =
+            '<div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 10px 0;align-items:center">' +
+              '<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="fuCheckPage"' + (allPageChecked ? ' checked' : '') + '> Pilih halaman ini</label>' +
+              '<button class="btn sm" id="fuSelectFiltered" type="button">Pilih Semua Hasil Filter</button>' +
+              '<button class="btn sm" id="fuClearSel" type="button">Bersihkan Pilihan</button>' +
+              (device.protocol === 'fkweb-http' ? '<button class="btn sm danger" id="fuDeleteSel" type="button">Hapus Terpilih di Mesin (' + selectedCount + ')</button>' : '') +
+              '<span class="small muted">Dipilih: ' + selectedCount + ' | Tampil: ' + filtered.length + ' dari ' + state.all.length + '</span>' +
+              '<span style="margin-left:auto"></span>' +
+              '<button class="btn sm" id="fuPrev" type="button"' + (state.page <= 1 ? ' disabled' : '') + '>Prev</button>' +
+              '<span class="small muted">Hal ' + state.page + ' / ' + totalPages + '</span>' +
+              '<button class="btn sm" id="fuNext" type="button"' + (state.page >= totalPages ? ' disabled' : '') + '>Next</button>' +
+            '</div>';
+
+          var rowsHtml = pageRows.map(function (r) {
+            var checked = state.selected[r.device_user_id] ? ' checked' : '';
+            return '' +
+              '<tr>' +
+                '<td><input type="checkbox" class="fu-check" data-pin="' + esc(r.device_user_id) + '"' + checked + '></td>' +
+                '<td class="mono">' + esc(r.device_user_id || '-') + '</td>' +
+                '<td>' + (r.name_on_device ? esc(r.name_on_device) : '<span class="muted">-</span>') + '</td>' +
+                '<td class="mono">' + (r.card_no ? esc(r.card_no) : '<span class="muted">-</span>') + '</td>' +
+                '<td>' + (r.matched ? '<span class="badge success">' + esc(r.employee.employee_code) + ' - ' + esc(r.employee.name) + '</span>' : '<span class="badge failed">Belum ada karyawan</span>') + '</td>' +
+                '<td>' + (device.protocol === 'fkweb-http' ? '<button class="btn sm danger" data-del-pin="' + esc(r.device_user_id) + '">Hapus</button>' : '<span class="muted">-</span>') + '</td>' +
+              '</tr>';
+          }).join('');
+
+          target.innerHTML =
+            summary + controls + bulk +
+            '<div class="table-wrap"><table class="table"><thead><tr>' +
+              '<th style="width:40px">Pilih</th>' +
+              '<th>PIN / User ID Mesin</th>' +
+              '<th>Nama User (Mesin)</th>' +
+              '<th>No. Kartu (Mesin)</th>' +
+              '<th>Karyawan Tercocok</th>' +
+              '<th>Aksi</th>' +
+            '</tr></thead><tbody>' + (rowsHtml || '<tr><td colspan="6" class="muted">Tidak ada data sesuai filter.</td></tr>') + '</tbody></table></div>' +
+            '<div id="fuProgress" class="small mt"></div>';
+
+          var q = target.querySelector('#fuQ');
+          q.addEventListener('input', function () { state.q = q.value; state.page = 1; renderTable(meta); var nq = target.querySelector('#fuQ'); if (nq) { nq.focus(); nq.selectionStart = nq.selectionEnd = nq.value.length; } });
+          target.querySelector('#fuMatch').addEventListener('change', function (e) { state.match = e.target.value; state.page = 1; renderTable(meta); });
+          target.querySelector('#fuPer').addEventListener('change', function (e) { state.perPage = Number(e.target.value) || 20; state.page = 1; renderTable(meta); });
+          target.querySelector('#fuReset').addEventListener('click', function () { state.q=''; state.match='all'; state.page=1; state.perPage=20; renderTable(meta); });
+          target.querySelector('#fuPrev').addEventListener('click', function () { if (state.page > 1) { state.page--; renderTable(meta); } });
+          target.querySelector('#fuNext').addEventListener('click', function () { if (state.page < totalPages) { state.page++; renderTable(meta); } });
+
+          target.querySelector('#fuCheckPage').addEventListener('change', function (e) {
+            var on = e.target.checked;
+            pageRows.forEach(function (u) { if (on) state.selected[u.device_user_id] = true; else delete state.selected[u.device_user_id]; });
+            renderTable(meta);
+          });
+          target.querySelector('#fuSelectFiltered').addEventListener('click', function () {
+            filtered.forEach(function (u) { state.selected[u.device_user_id] = true; });
+            renderTable(meta);
+          });
+          target.querySelector('#fuClearSel').addEventListener('click', function () { state.selected = {}; renderTable(meta); });
+
+          Array.prototype.slice.call(target.querySelectorAll('.fu-check')).forEach(function (cb) {
+            cb.addEventListener('change', function () {
+              var pin = cb.getAttribute('data-pin');
+              if (cb.checked) state.selected[pin] = true; else delete state.selected[pin];
+              renderTable(meta);
+            });
+          });
+
+          Array.prototype.slice.call(target.querySelectorAll('[data-del-pin]')).forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              var pin = btn.getAttribute('data-del-pin');
+              App.confirm({
+                title: 'Hapus User Mesin',
+                heading: 'Hapus PIN ' + pin + ' dari mesin?',
+                message: 'User akan dihapus dari mesin (jika firmware mendukung). Data karyawan di aplikasi tidak dihapus.',
+                danger: true,
+                confirmLabel: 'Hapus User',
+                onConfirm: function () {
+                  api.post('/devices/' + device.id + '/delete-user', { pin: pin })
+                    .then(function (r2) { App.toast(r2.message || 'User dihapus.', 'success'); render(); })
+                    .catch(function (err) { App.toast(err.message, 'error'); });
+                }
+              });
+            });
+          });
+
+          var delSel = target.querySelector('#fuDeleteSel');
+          if (delSel) {
+            delSel.addEventListener('click', async function () {
+              var pins = Object.keys(state.selected);
+              if (!pins.length) { App.toast('Pilih minimal 1 user.', 'error'); return; }
+              App.confirm({
+                title: 'Hapus User Terpilih',
+                heading: 'Hapus ' + pins.length + ' user terpilih dari mesin?',
+                message: 'Perintah hapus dikirim satu per satu ke mesin (FkWeb). Data karyawan di aplikasi tidak dihapus.',
+                danger: true,
+                confirmLabel: 'Hapus Terpilih',
+                onConfirm: async function () {
+                  var progress = target.querySelector('#fuProgress');
+                  var ok = 0, fail = 0, errors = [];
+                  for (var i = 0; i < pins.length; i++) {
+                    var pin = pins[i];
+                    if (progress) progress.innerHTML = '<span class="spinner"></span> Menghapus ' + (i + 1) + '/' + pins.length + ': PIN ' + esc(pin) + '...';
+                    try {
+                      await api.post('/devices/' + device.id + '/delete-user', { pin: pin });
+                      ok++;
+                      delete state.selected[pin];
+                    } catch (err) {
+                      fail++;
+                      errors.push(pin + ': ' + (err && err.message ? err.message : 'gagal'));
+                    }
+                  }
+                  if (progress) progress.textContent = '';
+                  if (fail === 0) App.toast('Berhasil hapus ' + ok + ' user dari mesin.', 'success');
+                  else {
+                    App.toast('Selesai: ' + ok + ' berhasil, ' + fail + ' gagal.', ok ? 'warning' : 'error');
+                    if (progress) progress.innerHTML = '<div class="callout danger"><strong>Sebagian gagal:</strong><br>' + esc(errors.slice(0,8).join(' | ')) + (errors.length > 8 ? ' ...' : '') + '</div>';
+                  }
+                  render();
+                }
+              });
+            });
+          }
+        }
+
+        el.querySelector('#btnPushEmployee').addEventListener('click', function () {
+          openPushEmployeeToDevice(device, render);
+        });
+        el.querySelector('#btnCloudSetUser').addEventListener('click', function () {
+          openCloudSetUser(device);
+        });
+        el.querySelector('#btnCloudRegOnline').addEventListener('click', function () {
+          openCloudRegOnline(device);
+        });
+        el.querySelector('#btnCloudSetTime').addEventListener('click', function () {
+          openCloudSetTime(device);
+        });
+        el.querySelector('#btnCloudRestart').addEventListener('click', function () {
+          openCloudRestartDevice(device);
+        });
+
+        render();
       },
     });
+  }
+
+  function openPushEmployeeToDevice(device, onDone) {
+    App.modal({
+      title: 'Kirim Karyawan ke Mesin (FkWeb)',
+      size: 'wide',
+      bodyHtml: '<div id="pushEmpBox">' + App.loading('Memuat karyawan...') + '</div>',
+      actions: [
+        { label: 'Batal' },
+        { label: 'Kirim yang Dipilih', className: 'primary', onClick: function (el) { submitPushEmployee(device, el, onDone); return false; } }
+      ],
+      onMount: function (el) {
+        var target = el.querySelector('#pushEmpBox');
+        api.get('/employees', { per_page: 500, status: 'aktif' })
+          .then(function (res) {
+            var rows = (res && res.data) || [];
+            if (!rows.length) {
+              target.innerHTML = '<div class="empty-state"><div>Tidak ada karyawan aktif.</div></div>';
+              return;
+            }
+
+            var body = rows.map(function (e) {
+              var pin = e.device_user_id ? String(e.device_user_id) : '';
+              var hasPin = !!pin;
+              return '' +
+                '<tr data-emp-id="' + e.id + '">' +
+                  '<td><input type="checkbox" class="push-emp-check" data-id="' + e.id + '"' + (hasPin ? ' checked' : ' disabled') + '></td>' +
+                  '<td class="mono">' + esc(e.employee_code || '-') + '</td>' +
+                  '<td>' + esc(e.name || '-') + '</td>' +
+                  '<td><input class="input sm push-pin" data-id="' + e.id + '" value="' + esc(pin) + '" placeholder="PIN mesin" style="width:110px"></td>' +
+                  '<td><input class="input sm push-name" data-id="' + e.id + '" value="' + esc(e.name || '') + '" placeholder="Nama di mesin" style="min-width:180px"></td>' +
+                  '<td>' + (hasPin ? '<span class="badge success">Siap</span>' : '<span class="badge failed">Belum ada PIN</span>') + '</td>' +
+                '</tr>';
+            }).join('');
+
+            target.innerHTML =
+              '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+                '<button class="btn sm" id="pushCheckAll" type="button">Pilih Semua (punya PIN)</button>' +
+                '<button class="btn sm" id="pushUncheckAll" type="button">Kosongkan</button>' +
+                '<span class="small muted" id="pushCount"></span>' +
+              '</div>' +
+              '<div class="table-wrap"><table class="table">' +
+                '<thead><tr>' +
+                  '<th style="width:40px">Pilih</th>' +
+                  '<th>Kode</th>' +
+                  '<th>Nama Karyawan</th>' +
+                  '<th>PIN / User ID Mesin</th>' +
+                  '<th>Nama di Mesin</th>' +
+                  '<th>Status</th>' +
+                '</tr></thead>' +
+                '<tbody>' + body + '</tbody>' +
+              '</table></div>' +
+              '<div class="callout small mt">Centang karyawan yang ingin dikirim. Hanya mengirim identitas user (PIN/nama); <strong>enroll sidik jari tetap di mesin</strong>. Fitur FkWeb ini bergantung dukungan firmware.</div>' +
+              '<div id="pushProgress" class="small mt"></div>';
+
+            function updateCount() {
+              var checked = target.querySelectorAll('.push-emp-check:checked').length;
+              var total = target.querySelectorAll('.push-emp-check').length;
+              var info = target.querySelector('#pushCount');
+              if (info) info.textContent = checked + ' dipilih dari ' + total + ' karyawan.';
+            }
+
+            function syncRowState(id) {
+              var pinInput = target.querySelector('.push-pin[data-id="' + id + '"]');
+              var cb = target.querySelector('.push-emp-check[data-id="' + id + '"]');
+              var row = cb ? cb.closest('tr') : null;
+              var hasPin = pinInput && pinInput.value.trim();
+              if (cb) {
+                cb.disabled = !hasPin;
+                if (!hasPin) cb.checked = false;
+              }
+              if (row) {
+                var badge = row.querySelector('.badge');
+                if (badge) {
+                  badge.className = 'badge ' + (hasPin ? 'success' : 'failed');
+                  badge.textContent = hasPin ? 'Siap' : 'Belum ada PIN';
+                }
+              }
+              updateCount();
+            }
+
+            Array.prototype.slice.call(target.querySelectorAll('.push-pin')).forEach(function (inp) {
+              inp.addEventListener('input', function () { syncRowState(inp.getAttribute('data-id')); });
+            });
+            Array.prototype.slice.call(target.querySelectorAll('.push-emp-check')).forEach(function (cb) {
+              cb.addEventListener('change', updateCount);
+            });
+
+            target.querySelector('#pushCheckAll').addEventListener('click', function () {
+              Array.prototype.slice.call(target.querySelectorAll('.push-emp-check')).forEach(function (cb) {
+                if (!cb.disabled) cb.checked = true;
+              });
+              updateCount();
+            });
+            target.querySelector('#pushUncheckAll').addEventListener('click', function () {
+              Array.prototype.slice.call(target.querySelectorAll('.push-emp-check')).forEach(function (cb) { cb.checked = false; });
+              updateCount();
+            });
+
+            updateCount();
+          })
+          .catch(function (err) { target.innerHTML = '<div class="empty-state"><div>' + esc(err.message) + '</div></div>'; });
+      }
+    });
+  }
+
+  async function submitPushEmployee(device, el, onDone) {
+    var checks = Array.prototype.slice.call(el.querySelectorAll('.push-emp-check:checked'));
+    if (!checks.length) { App.toast('Pilih minimal 1 karyawan yang punya PIN.', 'error'); return false; }
+
+    var items = [];
+    for (var i = 0; i < checks.length; i++) {
+      var id = checks[i].getAttribute('data-id');
+      var pin = (el.querySelector('.push-pin[data-id="' + id + '"]') || {}).value || '';
+      var name = (el.querySelector('.push-name[data-id="' + id + '"]') || {}).value || '';
+      pin = String(pin).trim();
+      name = String(name).trim();
+      if (!pin) { App.toast('Ada karyawan terpilih yang PIN-nya kosong.', 'error'); return false; }
+      if (!name) { App.toast('Ada karyawan terpilih yang namanya kosong.', 'error'); return false; }
+      items.push({ employee_id: Number(id), pin: pin, name: name });
+    }
+
+    var progress = el.querySelector('#pushProgress');
+    var ok = 0;
+    var fail = 0;
+    var errors = [];
+
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      if (progress) progress.innerHTML = '<span class="spinner"></span> Mengirim ' + (j + 1) + '/' + items.length + ': ' + esc(it.name) + ' (PIN ' + esc(it.pin) + ')...';
+      try {
+        await api.post('/devices/' + device.id + '/push-user', { employee_id: it.employee_id, pin: it.pin, name: it.name });
+        ok++;
+      } catch (err) {
+        fail++;
+        errors.push(it.pin + ' ' + it.name + ': ' + (err && err.message ? err.message : 'gagal'));
+      }
+    }
+
+    if (progress) progress.textContent = '';
+    if (fail === 0) {
+      App.toast('Berhasil kirim ' + ok + ' user ke mesin.', 'success');
+      App.closeModal();
+      if (onDone) onDone();
+    } else {
+      App.toast('Selesai: ' + ok + ' berhasil, ' + fail + ' gagal.', fail && !ok ? 'error' : 'warning');
+      if (progress) progress.innerHTML = '<div class="callout danger"><strong>Sebagian gagal:</strong><br>' + esc(errors.slice(0, 8).join(' | ')) + (errors.length > 8 ? ' ...' : '') + '</div>';
+      if (ok > 0 && onDone) onDone();
+    }
+    return false;
+  }
+
+  function cloudEmployeeTableHtml(prefix, opts) {
+    opts = opts || {};
+    return '' +
+      '<div class="form-grid" style="margin-bottom:10px">' +
+        '<div class="field"><label>Cloud ID / Serial</label><input id="' + prefix + 'CloudId" value="' + esc(opts.cloudId || '') + '" placeholder="Cloud ID / SN"></div>' +
+        (opts.showType ? '<div class="field"><label>Tipe Registrasi</label><select id="' + prefix + 'Type">' +
+          '<option value="1">Fingerprint (1)</option>' +
+          '<option value="face">Face (face/12, tergantung device)</option>' +
+          '<option value="card">Card (card/14)</option>' +
+        '</select></div>' : '') +
+        (opts.showPrivilege ? '<div class="field"><label>Privilege Default</label><select id="' + prefix + 'Priv"><option value="1">User (1)</option><option value="2">Admin (2 / sesuai device)</option></select></div>' : '') +
+      '</div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+        '<button class="btn sm" id="' + prefix + 'CheckAll" type="button">Pilih Semua (punya PIN)</button>' +
+        '<button class="btn sm" id="' + prefix + 'UncheckAll" type="button">Kosongkan</button>' +
+        '<span class="small muted" id="' + prefix + 'Count"></span>' +
+      '</div>' +
+      '<div id="' + prefix + 'Table">' + App.loading('Memuat karyawan...') + '</div>' +
+      '<div id="' + prefix + 'Progress" class="small mt"></div>';
+  }
+
+  function loadCloudEmployeeTable(el, prefix, opts) {
+    opts = opts || {};
+    var target = el.querySelector('#' + prefix + 'Table');
+    api.get('/employees', { per_page: 500, status: 'aktif' })
+      .then(function (res) {
+        var rows = (res && res.data) || [];
+        if (!rows.length) { target.innerHTML = '<div class="empty-state"><div>Tidak ada karyawan aktif.</div></div>'; return; }
+        var body = rows.map(function (e) {
+          var pin = e.device_user_id ? String(e.device_user_id) : '';
+          var hasPin = !!pin;
+          return '' +
+            '<tr>' +
+              '<td><input type="checkbox" class="' + prefix + '-check" data-id="' + e.id + '"' + (hasPin ? ' checked' : ' disabled') + '></td>' +
+              '<td class="mono">' + esc(e.employee_code || '-') + '</td>' +
+              '<td>' + esc(e.name || '-') + '</td>' +
+              '<td><input class="input sm ' + prefix + '-pin" data-id="' + e.id + '" value="' + esc(pin) + '" style="width:110px"></td>' +
+              '<td><input class="input sm ' + prefix + '-name" data-id="' + e.id + '" value="' + esc(e.name || '') + '" style="min-width:180px"></td>' +
+              '<td>' + (hasPin ? '<span class="badge success">Siap</span>' : '<span class="badge failed">Belum ada PIN</span>') + '</td>' +
+            '</tr>';
+        }).join('');
+        target.innerHTML =
+          '<div class="table-wrap"><table class="table"><thead><tr>' +
+            '<th style="width:40px">Pilih</th><th>Kode</th><th>Nama Karyawan</th><th>PIN / User ID</th><th>Nama di Mesin</th><th>Status</th>' +
+          '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+          (opts.note ? '<div class="callout small mt">' + opts.note + '</div>' : '');
+
+        function updateCount() {
+          var checked = el.querySelectorAll('.' + prefix + '-check:checked').length;
+          var total = el.querySelectorAll('.' + prefix + '-check').length;
+          var info = el.querySelector('#' + prefix + 'Count');
+          if (info) info.textContent = checked + ' dipilih dari ' + total + ' karyawan.';
+        }
+        function syncRowState(id) {
+          var pinInput = el.querySelector('.' + prefix + '-pin[data-id="' + id + '"]');
+          var cb = el.querySelector('.' + prefix + '-check[data-id="' + id + '"]');
+          var row = cb ? cb.closest('tr') : null;
+          var hasPin = pinInput && pinInput.value.trim();
+          if (cb) { cb.disabled = !hasPin; if (!hasPin) cb.checked = false; }
+          if (row) {
+            var badge = row.querySelector('.badge');
+            if (badge) { badge.className = 'badge ' + (hasPin ? 'success' : 'failed'); badge.textContent = hasPin ? 'Siap' : 'Belum ada PIN'; }
+          }
+          updateCount();
+        }
+        Array.prototype.slice.call(el.querySelectorAll('.' + prefix + '-pin')).forEach(function (inp) {
+          inp.addEventListener('input', function () { syncRowState(inp.getAttribute('data-id')); });
+        });
+        Array.prototype.slice.call(el.querySelectorAll('.' + prefix + '-check')).forEach(function (cb) { cb.addEventListener('change', updateCount); });
+        var ca = el.querySelector('#' + prefix + 'CheckAll');
+        var ua = el.querySelector('#' + prefix + 'UncheckAll');
+        if (ca) ca.addEventListener('click', function () { Array.prototype.slice.call(el.querySelectorAll('.' + prefix + '-check')).forEach(function (cb) { if (!cb.disabled) cb.checked = true; }); updateCount(); });
+        if (ua) ua.addEventListener('click', function () { Array.prototype.slice.call(el.querySelectorAll('.' + prefix + '-check')).forEach(function (cb) { cb.checked = false; }); updateCount(); });
+        updateCount();
+      })
+      .catch(function (err) { target.innerHTML = '<div class="empty-state"><div>' + esc(err.message) + '</div></div>'; });
+  }
+
+  function collectCloudItems(el, prefix, requireName) {
+    var checks = Array.prototype.slice.call(el.querySelectorAll('.' + prefix + '-check:checked'));
+    if (!checks.length) { App.toast('Pilih minimal 1 karyawan yang punya PIN.', 'error'); return null; }
+    var items = [];
+    for (var i = 0; i < checks.length; i++) {
+      var id = checks[i].getAttribute('data-id');
+      var pin = String((el.querySelector('.' + prefix + '-pin[data-id="' + id + '"]') || {}).value || '').trim();
+      var name = String((el.querySelector('.' + prefix + '-name[data-id="' + id + '"]') || {}).value || '').trim();
+      if (!pin) { App.toast('Ada karyawan terpilih yang PIN-nya kosong.', 'error'); return null; }
+      if (requireName && !name) { App.toast('Ada karyawan terpilih yang namanya kosong.', 'error'); return null; }
+      items.push({ employee_id: Number(id), pin: pin, name: name });
+    }
+    return items;
+  }
+
+  async function runCloudBatch(el, prefix, items, fn) {
+    var progress = el.querySelector('#' + prefix + 'Progress');
+    var ok = 0, fail = 0, errors = [];
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      if (progress) progress.innerHTML = '<span class="spinner"></span> Mengirim ' + (j + 1) + '/' + items.length + ': ' + esc(it.name || it.pin) + ' (PIN ' + esc(it.pin) + ')...';
+      try {
+        await fn(it, j, items.length);
+        ok++;
+      } catch (err) {
+        fail++;
+        errors.push(it.pin + ' ' + (it.name || '') + ': ' + (err && err.message ? err.message : 'gagal'));
+      }
+    }
+    if (progress) progress.textContent = '';
+    if (fail === 0) {
+      App.toast('Berhasil kirim ' + ok + ' perintah.', 'success');
+      App.closeModal();
+    } else {
+      App.toast('Selesai: ' + ok + ' berhasil, ' + fail + ' gagal.', fail && !ok ? 'error' : 'warning');
+      if (progress) progress.innerHTML = '<div class="callout danger"><strong>Sebagian gagal:</strong><br>' + esc(errors.slice(0, 8).join(' | ')) + (errors.length > 8 ? ' ...' : '') + '</div>';
+    }
+  }
+
+  function openCloudSetUser(device) {
+    App.modal({
+      title: 'Kirim User via Fingerspot Cloud API',
+      size: 'wide',
+      bodyHtml: cloudEmployeeTableHtml('csu', { cloudId: device.serial_number || '', showPrivilege: true }),
+      actions: [
+        { label: 'Batal' },
+        { label: 'Kirim yang Dipilih', className: 'primary', onClick: function (el) { submitCloudSetUser(el); return false; } }
+      ],
+      onMount: function (el) {
+        loadCloudEmployeeTable(el, 'csu', {
+          note: 'Menggunakan Fingerspot Cloud API <code>set_userinfo</code> (async). Hasil akhir masuk ke webhook <code>/api/fingerspot-cloud/webhook</code>. Token API diisi di Pengaturan.'
+        });
+      }
+    });
+  }
+
+  async function submitCloudSetUser(el) {
+    var cloudId = String((el.querySelector('#csuCloudId') || {}).value || '').trim();
+    if (!cloudId) { App.toast('Cloud ID / Serial wajib diisi.', 'error'); return false; }
+    var privilege = String((el.querySelector('#csuPriv') || {}).value || '1');
+    var items = collectCloudItems(el, 'csu', true);
+    if (!items) return false;
+    await runCloudBatch(el, 'csu', items, function (it) {
+      return api.post('/fingerspot-cloud/set-user', { cloud_id: cloudId, pin: it.pin, name: it.name, privilege: privilege });
+    });
+    return false;
+  }
+
+  function openCloudRegOnline(device) {
+    App.modal({
+      title: 'Registrasi Biometrik Online (Cloud API)',
+      size: 'wide',
+      bodyHtml: cloudEmployeeTableHtml('cro', { cloudId: device.serial_number || '', showType: true }),
+      actions: [
+        { label: 'Batal' },
+        { label: 'Kirim yang Dipilih', className: 'primary', onClick: function (el) { submitCloudRegOnline(el); return false; } }
+      ],
+      onMount: function (el) {
+        loadCloudEmployeeTable(el, 'cro', {
+          note: 'Mengirim perintah <code>reg_online</code> per karyawan (async). Mesin harus online ke Fingerspot Cloud dan mendukung tipe biometrik yang dipilih. Hasil via webhook.'
+        });
+      }
+    });
+  }
+
+  async function submitCloudRegOnline(el) {
+    var cloudId = String((el.querySelector('#croCloudId') || {}).value || '').trim();
+    if (!cloudId) { App.toast('Cloud ID / Serial wajib diisi.', 'error'); return false; }
+    var type = String((el.querySelector('#croType') || {}).value || '1');
+    var items = collectCloudItems(el, 'cro', false);
+    if (!items) return false;
+    await runCloudBatch(el, 'cro', items, function (it) {
+      return api.post('/fingerspot-cloud/register-online', { cloud_id: cloudId, pin: it.pin, type: type });
+    });
+    return false;
+  }
+
+  function openCloudSetTime(device) {
+    var tzGuess = '';
+    try { tzGuess = String(Intl.DateTimeFormat().resolvedOptions().timeZone || ''); } catch (e) { tzGuess = ''; }
+    App.modal({
+      title: 'Set Waktu Mesin (Fingerspot Cloud)',
+      bodyHtml:
+        '<div class="form-grid">' +
+          '<div class="field"><label>Cloud ID / Serial</label><input id="cstCloudId" value="' + esc(device.serial_number || '') + '"></div>' +
+          '<div class="field"><label>UTC Offset (opsional)</label><input id="cstUtc" placeholder="contoh: +07:00 atau 7"></div>' +
+          '<div class="field"><label>Daylight Saving (opsional)</label><select id="cstDst">' +
+            '<option value="">(jangan kirim)</option>' +
+            '<option value="0">0 - Nonaktif</option>' +
+            '<option value="1">1 - Aktif</option>' +
+          '</select></div>' +
+          '<div class="field"><label>NTP Server (opsional)</label><input id="cstNtp" placeholder="contoh: pool.ntp.org"></div>' +
+          '<div class="field full"><label>Language (opsional)</label><input id="cstLang" placeholder="opsional, tergantung dukungan device/API"></div>' +
+        '</div>' +
+        '<div class="callout small mt">Mengirim perintah <code>set_time</code> via Fingerspot Cloud API (async). Hasil akhir masuk ke webhook. Pada beberapa mesin, perintah ini dapat memicu restart.' +
+        (tzGuess ? '<br>Timezone browser terdeteksi: <code>' + esc(tzGuess) + '</code> (isi UTC offset manual sesuai kebutuhan).' : '') +
+        '</div>',
+      actions: [
+        { label: 'Batal' },
+        { label: 'Kirim', className: 'primary', onClick: function (el) { return submitCloudSetTime(el); } }
+      ]
+    });
+  }
+
+  async function submitCloudSetTime(el) {
+    var cloud_id = String((el.querySelector('#cstCloudId') || {}).value || '').trim();
+    if (!cloud_id) { App.toast('Cloud ID / Serial wajib diisi.', 'error'); return false; }
+    var payload = {
+      cloud_id: cloud_id,
+      utc: String((el.querySelector('#cstUtc') || {}).value || '').trim(),
+      daylight_saving_time: String((el.querySelector('#cstDst') || {}).value || '').trim(),
+      ntp_server: String((el.querySelector('#cstNtp') || {}).value || '').trim(),
+      language: String((el.querySelector('#cstLang') || {}).value || '').trim()
+    };
+    try {
+      var res = await api.post('/fingerspot-cloud/set-time', payload);
+      App.toast(res.message || 'Perintah set_time dikirim.', 'success');
+      App.closeModal();
+    } catch (err) {
+      App.toast(err.message, 'error');
+    }
+    return false;
+  }
+
+  function openCloudRestartDevice(device) {
+    App.modal({
+      title: 'Restart Mesin (Fingerspot Cloud)',
+      bodyHtml:
+        '<div class="form-grid">' +
+          '<div class="field full"><label>Cloud ID / Serial</label><input id="crdCloudId" value="' + esc(device.serial_number || '') + '"></div>' +
+        '</div>' +
+        '<div class="callout danger small mt">Perintah <code>restart_device</code> akan me-restart mesin (async via Cloud API). Gunakan saat mesin tidak sedang dipakai absensi.</div>',
+      actions: [
+        { label: 'Batal' },
+        { label: 'Restart Mesin', className: 'danger', onClick: function (el) { return submitCloudRestartDevice(el); } }
+      ]
+    });
+  }
+
+  async function submitCloudRestartDevice(el) {
+    var cloud_id = String((el.querySelector('#crdCloudId') || {}).value || '').trim();
+    if (!cloud_id) { App.toast('Cloud ID / Serial wajib diisi.', 'error'); return false; }
+    try {
+      var res = await api.post('/fingerspot-cloud/restart-device', { cloud_id: cloud_id });
+      App.toast(res.message || 'Perintah restart dikirim.', 'success');
+      App.closeModal();
+    } catch (err) {
+      App.toast(err.message, 'error');
+    }
+    return false;
   }
 
   function openHistory(device) {
@@ -784,11 +1372,12 @@
                 var s = r.status || 'running';
                 return '<span class="badge ' + (s === 'success' ? 'success' : (s === 'running' ? 'running' : 'failed')) + '">' + esc(s) + '</span>';
               } },
-              { key: 'record_count', label: 'Dibaca', align: 'right', render: function (r) { return App.formatNumber(r.record_count); } },
-              { key: 'inserted_count', label: 'Baru', align: 'right', render: function (r) { return App.formatNumber(r.inserted_count); } },
-              { key: 'duplicated_count', label: 'Duplikat', align: 'right', render: function (r) { return App.formatNumber(r.duplicated_count); } },
+              { key: 'fetched', label: 'Log Dibaca', align: 'right', render: function (r) { return App.formatNumber(r.fetched != null ? r.fetched : r.record_count); } },
+              { key: 'inserted', label: 'Baru', align: 'right', render: function (r) { return App.formatNumber(r.inserted != null ? r.inserted : r.inserted_count); } },
+              { key: 'duplicated', label: 'Duplikat', align: 'right', render: function (r) { return App.formatNumber(r.duplicated != null ? r.duplicated : r.duplicated_count); } },
+              { key: 'unmatched', label: 'PIN Tak Cocok', align: 'right', render: function (r) { return App.formatNumber(r.unmatched != null ? r.unmatched : r.unmatched_count); } },
               { key: 'message', label: 'Pesan', render: function (r) { return '<span class="small muted">' + esc(r.message || '-') + '</span>'; } },
-            ], rows, { empty: 'Belum ada riwayat untuk perangkat ini.' });
+            ], rows, { empty: 'Belum ada riwayat sinkronisasi untuk perangkat ini.' });
           })
           .catch(function (err) {
             target.innerHTML = '<div class="empty-state"><div class="big">&#9888;</div><div>' + esc(err.message) + '</div></div>';

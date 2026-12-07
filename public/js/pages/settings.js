@@ -22,6 +22,7 @@
             '<button class="btn ' + (tab === 'holiday' ? 'primary' : '') + '" data-tab="holiday">Hari Libur</button>' +
             '<button class="btn ' + (tab === 'device' ? 'primary' : '') + '" data-tab="device">Perangkat &amp; Sinkron</button>' +
             '<button class="btn ' + (tab === 'notify' ? 'primary' : '') + '" data-tab="notify">Notifikasi</button>' +
+            '<button class="btn ' + (tab === 'cloud' ? 'primary' : '') + '" data-tab="cloud">Fingerspot Cloud</button>' +
             '<button class="btn ' + (tab === 'system' ? 'primary' : '') + '" data-tab="system">Status Sistem</button>' +
             '<button class="btn ' + (tab === 'backup' ? 'primary' : '') + '" data-tab="backup">Backup</button>' +
           '</div>' +
@@ -60,6 +61,7 @@
         else if (tab === 'holiday') paintHoliday(cached, box);
         else if (tab === 'device') paintDevice(cached, box);
         else if (tab === 'notify') paintNotify(cached, box);
+        else if (tab === 'cloud') paintCloud(cached, box);
         else if (tab === 'backup') paintBackup(box);
         else paintSystem(box, cached);
       })
@@ -545,6 +547,47 @@
     box.innerHTML = '<div class="card"><div class="empty-state"><div class="big">&#9881;</div><div>Halaman status sistem belum siap.</div></div></div>';
   }
 
+  function paintCloud(s, box) {
+    box.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header"><div><h2 class="card-title">Fingerspot Cloud Developer API</h2>' +
+        '<p class="card-subtitle">Integrasi opsional untuk kirim/set user dan registrasi online via cloud Fingerspot (async + webhook)</p></div></div>' +
+        '<div class="card-body">' +
+          '<div class="form-grid">' +
+            '<div class="field checkbox full"><input type="checkbox" id="fingerspot_cloud_enabled"' + (toBool(s.fingerspot_cloud_enabled) ? ' checked' : '') + '><label for="fingerspot_cloud_enabled">Aktifkan Fingerspot Cloud API</label></div>' +
+            field('Base URL API', 'fingerspot_cloud_api_url', s.fingerspot_cloud_api_url || 'https://developer.fingerspot.io/api', 'url', 'https://developer.fingerspot.io/api') +
+            field('Bearer Token API', 'fingerspot_cloud_token', s.fingerspot_cloud_token, 'password', 'Token dari portal developer.fingerspot.io') +
+            field('Webhook Secret (opsional)', 'fingerspot_cloud_webhook_secret', s.fingerspot_cloud_webhook_secret, 'text', 'secret untuk validasi callback') +
+          '</div>' +
+          '<div class="callout mt"><strong>Webhook callback URL</strong><br>' +
+            'Set URL webhook perangkat di portal Fingerspot ke: <code>' + esc(location.origin) + '/api/fingerspot-cloud/webhook</code>' +
+            (s.fingerspot_cloud_webhook_secret ? '' : '<br>Disarankan isi Webhook Secret, lalu kirim header <code>X-Fingerspot-Secret</code> / query <code>?secret=...</code> bila memungkinkan.') +
+          '</div>' +
+          '<div class="callout mt small">' +
+            '<strong>Catatan:</strong> API Cloud Fingerspot bersifat async. Endpoint set_userinfo/delete_userinfo/reg_online hanya mengembalikan konfirmasi; hasil akhir dikirim ke webhook. ' +
+            'Fitur ini terpisah dari FkWeb lokal. Untuk mesin FkWeb lokal, gunakan tombol "Kirim Karyawan ke Mesin (FkWeb)" di menu Perangkat &gt; User Mesin.' +
+          '</div>' +
+          '<div style="margin-top:12px" class="row gap">' +
+            '<button type="button" class="btn" id="btnCloudTest">Tes Koneksi Cloud (get_device)</button>' +
+            '<input id="cloudTestId" placeholder="Cloud ID / Serial Number" style="max-width:260px">' +
+          '</div>' +
+          '<div id="cloudTestResult" class="small mt"></div>' +
+        '</div>' +
+      '</div>';
+
+    bindSave();
+    var btn = document.getElementById('btnCloudTest');
+    if (btn) btn.addEventListener('click', function () {
+      var cloudId = (document.getElementById('cloudTestId').value || '').trim();
+      var out = document.getElementById('cloudTestResult');
+      if (!cloudId) { App.toast('Isi Cloud ID / Serial Number dulu.', 'error'); return; }
+      out.textContent = 'Menguji...';
+      api.post('/fingerspot-cloud/test-connection', { cloud_id: cloudId })
+        .then(function (res) { out.innerHTML = '<span class="badge success">OK</span> ' + esc(res.message || 'OK') + '<pre class="small" style="white-space:pre-wrap;margin-top:8px">' + esc(JSON.stringify(res.data || {}, null, 2)) + '</pre>'; })
+        .catch(function (err) { out.innerHTML = '<span class="badge failed">Gagal</span> ' + esc(err.message); });
+    });
+  }
+
   function paintBackup(box) {
     box.innerHTML =
       '<div class="card">' +
@@ -743,6 +786,11 @@
         login_free_attempts: numVal(body, '#login_free_attempts', 5),
         login_lock_threshold: numVal(body, '#login_lock_threshold', 10),
         login_lock_seconds: numVal(body, '#login_lock_seconds', 900),
+
+        fingerspot_cloud_enabled: chkVal(body, '#fingerspot_cloud_enabled'),
+        fingerspot_cloud_api_url: getVal(body, '#fingerspot_cloud_api_url') || 'https://developer.fingerspot.io/api',
+        fingerspot_cloud_token: getVal(body, '#fingerspot_cloud_token'),
+        fingerspot_cloud_webhook_secret: getVal(body, '#fingerspot_cloud_webhook_secret'),
       });
 
       btn.disabled = true;

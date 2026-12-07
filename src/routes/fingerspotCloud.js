@@ -1,0 +1,194 @@
+'use strict';
+
+const express = require('express');
+const auth = require('../middleware/auth');
+const { wrap } = require('../middleware/error');
+const { badRequest } = require('../utils/errors');
+const cloud = require('../services/fingerspotCloud');
+const audit = require('../services/audit');
+const settingsService = require('../services/settings');
+
+const router = express.Router();
+
+// Webhook callback dari Fingerspot Cloud (tanpa auth app, pakai secret opsional)
+router.post(
+  '/webhook',
+  wrap(async (req, res) => {
+    const cfg = await cloud.getConfig();
+    const secret = cfg.webhookSecret;
+    if (secret) {
+      const got = String(req.headers['x-fingerspot-secret'] || req.query.secret || '');
+      if (got !== secret) {
+        return res.status(401).json({ ok: false, message: 'Invalid webhook secret' });
+      }
+    }
+
+    const body = req.body || {};
+    await cloud.saveWebhookLog({
+      cloudId: body.cloud_id || body.data?.cloud_id || null,
+      type: body.type || null,
+      transId: body.trans_id || null,
+      payload: body,
+      headers: {
+        'content-type': req.headers['content-type'],
+        'user-agent': req.headers['user-agent'],
+        'x-forwarded-for': req.headers['x-forwarded-for'],
+      },
+    });
+
+    // Log ke console untuk observasi awal.
+    console.log('[fingerspot-cloud] webhook:', JSON.stringify({ type: body.type, cloud_id: body.cloud_id, trans_id: body.trans_id }));
+
+    res.json({ ok: true });
+  })
+);
+
+// Endpoint API terproteksi
+router.use(auth.requireAuth);
+
+router.get(
+  '/config',
+  auth.requirePermission('settings:read'),
+  wrap(async (req, res) => {
+    const cfg = await cloud.getConfig();
+    res.json({
+      ok: true,
+      data: {
+        enabled: cfg.enabled,
+        base_url: cfg.baseUrl,
+        token_set: Boolean(cfg.token),
+        webhook_secret_set: Boolean(cfg.webhookSecret),
+        webhook_url_hint: '/api/fingerspot-cloud/webhook',
+      },
+    });
+  })
+);
+
+router.post(
+  '/test-connection',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const cloudId = String(req.body?.cloud_id || req.body?.serial_number || '').trim();
+    if (!cloudId) throw badRequest('cloud_id wajib diisi.');
+    const result = await cloud.getDevice({ cloudId });
+    res.json({ ok: true, message: 'Koneksi Fingerspot Cloud API OK.', data: result.data });
+  })
+);
+
+router.post(
+  '/set-user',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const { cloud_id, pin, name, privilege, password, template, extra } = req.body || {};
+    const result = await cloud.setUserInfo({ cloudId: cloud_id, pin, name, privilege, password, template, extra: extra || {} });
+
+    await audit.record({
+      userId: req.user.id,
+      ip: audit.ipOf(req),
+      action: 'fingerspot_cloud.set_user',
+      entity: 'device_user',
+      entityId: null,
+      detail: { cloud_id, pin, name, response: result.data },
+    });
+
+    res.json({ ok: true, message: 'Perintah set_userinfo dikirim ke Fingerspot Cloud (async). Hasil akhir dikirim ke webhook.', data: result.data });
+  })
+);
+
+router.post(
+  '/delete-user',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const { cloud_id, pin } = req.body || {};
+    const result = await cloud.deleteUserInfo({ cloudId: cloud_id, pin });
+
+    await audit.record({
+      userId: req.user.id,
+      ip: audit.ipOf(req),
+      action: 'fingerspot_cloud.delete_user',
+      entity: 'device_user',
+      entityId: null,
+      detail: { cloud_id, pin, response: result.data },
+    });
+
+    res.json({ ok: true, message: 'Perintah delete_userinfo dikirim ke Fingerspot Cloud (async).', data: result.data });
+  })
+);
+
+router.post(
+  '/register-online',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const { cloud_id, pin, type } = req.body || {};
+    const result = await cloud.registerOnline({ cloudId: cloud_id, pin, type });
+
+    await audit.record({
+      userId: req.user.id,
+      ip: audit.ipOf(req),
+      action: 'fingerspot_cloud.register_online',
+      entity: 'device_user',
+      entityId: null,
+      detail: { cloud_id, pin, type, response: result.data },
+    });
+
+    res.json({ ok: true, message: 'Perintah reg_online dikirim (async). Hasilnya akan masuk ke webhook.', data: result.data });
+  })
+);
+
+router.post(
+  '/set-time',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const { cloud_id, utc, daylight_saving_time, ntp_server, language, extra } = req.body || {};
+    const result = await cloud.setTime({
+      cloudId: cloud_id,
+      utc,
+      daylightSavingTime: daylight_saving_time,
+      ntpServer: ntp_server,
+      language,
+      extra: extra || {},
+    });
+
+    await audit.record({
+      userId: req.user.id,
+      ip: audit.ipOf(req),
+      action: 'fingerspot_cloud.set_time',
+      entity: 'device',
+      entityId: null,
+      detail: { cloud_id, utc, daylight_saving_time, ntp_server, language, response: result.data },
+    });
+
+    res.json({ ok: true, message: 'Perintah set_time dikirim ke Fingerspot Cloud (async). Hasil akhir masuk ke webhook.', data: result.data });
+  })
+);
+
+router.post(
+  '/restart-device',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const { cloud_id, extra } = req.body || {};
+    const result = await cloud.restartDevice({ cloudId: cloud_id, extra: extra || {} });
+
+    await audit.record({
+      userId: req.user.id,
+      ip: audit.ipOf(req),
+      action: 'fingerspot_cloud.restart_device',
+      entity: 'device',
+      entityId: null,
+      detail: { cloud_id, response: result.data },
+    });
+
+    res.json({ ok: true, message: 'Perintah restart_device dikirim ke Fingerspot Cloud (async). Hasil akhir masuk ke webhook.', data: result.data });
+  })
+);
+
+router.get(
+  '/webhooks',
+  auth.requirePermission('devices:read'),
+  wrap(async (req, res) => {
+    const rows = await cloud.listWebhookLogs({ cloudId: req.query.cloud_id || null, limit: req.query.limit || 50 });
+    res.json({ ok: true, data: rows });
+  })
+);
+
+module.exports = router;

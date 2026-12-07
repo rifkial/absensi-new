@@ -223,6 +223,25 @@ async function test(id) {
   }
 }
 
+async function startSyncLog(deviceId) {
+  const result = await db.execute(
+    'INSERT INTO sync_logs (device_id, status) VALUES (?, ?)',
+    [deviceId, 'running']
+  );
+  return result.insertId;
+}
+
+async function finishSyncLog(syncLogId, { status, message = null, fetched = 0, inserted = 0, duplicated = 0, unmatched = 0 }) {
+  await db.execute(
+    `UPDATE sync_logs
+        SET finished_at = NOW(),
+            duration_ms = TIMESTAMPDIFF(MICROSECOND, started_at, NOW()) DIV 1000,
+            status = ?, fetched = ?, inserted = ?, duplicated = ?, unmatched = ?, message = ?
+      WHERE id = ?`,
+    [status, fetched, inserted, duplicated, unmatched, (message || '').slice(0, 500), syncLogId]
+  );
+}
+
 /** Jalankan sinkronisasi satu perangkat. */
 async function syncOne(id) {
   const device = await getOrFail(id);
@@ -230,7 +249,30 @@ async function syncOne(id) {
 
   await db.execute("UPDATE devices SET last_sync_status = 'running' WHERE id = ?", [id]);
 
-  const result = await adapter.sync(device);
+  // Adapter ZKTeco mencatat sync_logs sendiri; adapter lain (FkWeb/push/csv) dicatat di sini.
+  const managesOwnLog = adapter.protocol === 'zkteco-tcp';
+  const syncLogId = managesOwnLog ? null : await startSyncLog(device.id);
+
+  let result;
+  try {
+    result = await adapter.sync(device);
+  } catch (err) {
+    if (syncLogId) {
+      await finishSyncLog(syncLogId, { status: 'failed', message: err.message }).catch(() => {});
+    }
+    throw err;
+  }
+
+  if (syncLogId) {
+    await finishSyncLog(syncLogId, {
+      status: result && result.ok ? 'success' : 'failed',
+      message: result?.message || (result?.ok ? 'OK' : 'Gagal'),
+      fetched: Number(result?.fetched || 0),
+      inserted: Number(result?.inserted || 0),
+      duplicated: Number(result?.duplicated || 0),
+      unmatched: Number(result?.unmatched || 0),
+    }).catch(() => {});
+  }
 
   await db.execute(
     `UPDATE devices
