@@ -18,6 +18,7 @@
     "probe": "node tools/probe.js",
     "scan": "node tools/scan.js",
     "sync": "node tools/sync-once.js",
+    "sync:cron": "bash scripts/cron-sync.sh",
     "test": "node --test \"test/**/*.test.js\"",
     "build": "npm test",
     "lint": "eslint ."

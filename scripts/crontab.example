@@ -1,0 +1,12 @@
+# Contoh cronjob untuk absensi-fingerprint
+# Install: crontab -e  (lalu paste baris yang dibutuhkan)
+# Pastikan path project sesuai.
+
+# Sync mesin absensi tiap 5 menit (disarankan)
+*/5 * * * * cd /Volumes/data/project/absensi && bash scripts/cron-sync.sh >/dev/null 2>&1
+
+# Alternatif: tiap 10 menit
+# */10 * * * * cd /Volumes/data/project/absensi && bash scripts/cron-sync.sh >/dev/null 2>&1
+
+# Alternatif: pakai npm (pastikan PATH node tersedia di cron)
+# */5 * * * * cd /Volumes/data/project/absensi && npm run sync -- --force --days 2 >> storage/logs/cron-sync.log 2>&1

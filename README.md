@@ -139,9 +139,22 @@ Salin `.env.example` ke `.env`. Kunci penting:
 | `npm run migrate` | jalankan `db/schema.sql` + `src/db/upgrades.js` (idempoten) |
 | `npm run seed` | admin + karyawan demo (NIK `001-005`, PIN `1-5`) + shift/jadwal contoh |
 | `npm run sync` | satu siklus sync lalu keluar (`--force`, `--days N`, `--device ID`) |
+| `npm run sync:cron` / `bash scripts/cron-sync.sh` | cronjob sync (lock + log ke `storage/logs/cron-sync.log`) |
 | `npm run probe -- <ip> [port] [pass]` | tes koneksi ke satu mesin |
 | `npm run scan -- [prefix]` | pindai subnet cari mesin (contoh `192.168.1`) |
 | `npm test` / `npm run build` | `node --test test/**/*.test.js` (157 tes) |
+
+## Cronjob Sync (opsional)
+
+Jika tidak ingin mengandalkan scheduler di proses Node, jalankan sync via cron OS:
+
+```bash
+# contoh: tiap 5 menit
+*/5 * * * * cd /path/to/absensi && bash scripts/cron-sync.sh >/dev/null 2>&1
+```
+
+Template: `scripts/crontab.example`  
+Log: `storage/logs/cron-sync.log` (script pakai lock agar tidak overlap).
 | `npm run lint` | eslint (butuh `eslint.config.js`, lihat migrasi ESLint v9) |
 
 ## Peran & izin

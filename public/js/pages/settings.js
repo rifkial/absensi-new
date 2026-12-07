@@ -23,6 +23,7 @@
             '<button class="btn ' + (tab === 'device' ? 'primary' : '') + '" data-tab="device">Perangkat &amp; Sinkron</button>' +
             '<button class="btn ' + (tab === 'notify' ? 'primary' : '') + '" data-tab="notify">Notifikasi</button>' +
             '<button class="btn ' + (tab === 'cloud' ? 'primary' : '') + '" data-tab="cloud">Fingerspot Cloud</button>' +
+            '<button class="btn ' + (tab === 'cron' ? 'primary' : '') + '" data-tab="cron">Cronjob</button>' +
             '<button class="btn ' + (tab === 'system' ? 'primary' : '') + '" data-tab="system">Status Sistem</button>' +
             '<button class="btn ' + (tab === 'backup' ? 'primary' : '') + '" data-tab="backup">Backup</button>' +
           '</div>' +
@@ -62,6 +63,7 @@
         else if (tab === 'device') paintDevice(cached, box);
         else if (tab === 'notify') paintNotify(cached, box);
         else if (tab === 'cloud') paintCloud(cached, box);
+        else if (tab === 'cron') paintCron(cached, box);
         else if (tab === 'backup') paintBackup(box);
         else paintSystem(box, cached);
       })
@@ -586,6 +588,153 @@
         .then(function (res) { out.innerHTML = '<span class="badge success">OK</span> ' + esc(res.message || 'OK') + '<pre class="small" style="white-space:pre-wrap;margin-top:8px">' + esc(JSON.stringify(res.data || {}, null, 2)) + '</pre>'; })
         .catch(function (err) { out.innerHTML = '<span class="badge failed">Gagal</span> ' + esc(err.message); });
     });
+  }
+
+  function paintCron(s, box) {
+    box.innerHTML =
+      '<div class="grid-2">' +
+        '<div class="card">' +
+          '<div class="card-header"><div><h2 class="card-title">Scheduler Sync (Dalam Aplikasi)</h2>' +
+          '<p class="card-subtitle">Scheduler bawaan proses Node (auto-sync saat server berjalan)</p></div></div>' +
+          '<div class="card-body">' +
+            '<div class="form-grid">' +
+              '<div class="field checkbox full"><input type="checkbox" id="sync_enabled"' + (toBool(s.sync_enabled) ? ' checked' : '') + '><label for="sync_enabled">Aktifkan Auto-sync bawaan aplikasi</label></div>' +
+              field('Interval Sinkron (menit)', 'sync_interval_minutes', s.sync_interval_minutes, 'number', '', '1', '1440', 'Dipakai scheduler bawaan aplikasi dan tombol sync yang mengikuti interval.') +
+              field('Timeout Mesin (ms)', 'device_timeout_ms', s.device_timeout_ms, 'number', '', '1000', '120000') +
+            '</div>' +
+            '<div class="callout mt small">' +
+              '<strong>Catatan:</strong> Jika memakai cronjob OS (script di bawah), sebaiknya <strong>matikan</strong> auto-sync bawaan agar tidak double-sync.' +
+            '</div>' +
+            '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">' +
+              '<button class="btn" id="cronRefreshStatus" type="button">Refresh Status</button>' +
+              '<button class="btn" id="cronStartScheduler" type="button">Nyalakan Scheduler</button>' +
+              '<button class="btn" id="cronStopScheduler" type="button">Matikan Scheduler</button>' +
+              '<button class="btn primary" id="cronSyncNow" type="button">Sync Semua Sekarang</button>' +
+            '</div>' +
+            '<div id="cronStatusBox" class="mt">' + App.loading('Memuat status scheduler...') + '</div>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="card">' +
+          '<div class="card-header"><div><h2 class="card-title">Cronjob OS (Disarankan untuk Production)</h2>' +
+          '<p class="card-subtitle">Jalankan sync lewat cron OS / Task Scheduler (proses terpisah)</p></div></div>' +
+          '<div class="card-body">' +
+            '<div class="callout small">' +
+              'Script: <code>scripts/cron-sync.sh</code><br>' +
+              'Log: <code>storage/logs/cron-sync.log</code><br>' +
+              'Lock (anti overlap): <code>storage/locks/cron-sync.lock</code>' +
+            '</div>' +
+            '<div class="field mt"><label>Contoh Crontab (tiap 5 menit)</label>' +
+              '<textarea id="cronExample" rows="5" readonly style="width:100%;font-family:monospace;font-size:12px"></textarea>' +
+              '<span class="help">Sesuaikan path project di server. Simpan dengan <code>crontab -e</code>.</span>' +
+            '</div>' +
+            '<div class="form-grid">' +
+              field('SYNC_DAYS (opsional)', 'cron_days_hint', '2', 'number', '', '1', '60', 'Jumlah hari rekap yang dihitung ulang saat cron jalan.') +
+              field('SYNC_FORCE (opsional)', 'cron_force_hint', '1', 'text', '1 / 0', '', '', '1 = paksa sync walau interval belum jatuh tempo.') +
+              field('SYNC_DEVICE_ID (opsional)', 'cron_device_hint', '', 'text', 'kosong = semua device', '', '', 'Isi ID device untuk sync satu mesin saja.') +
+            '</div>' +
+            '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">' +
+              '<button class="btn sm" id="cronCopy" type="button">Copy Contoh Cron</button>' +
+              '<button class="btn sm" id="cronBuild" type="button">Update Contoh</button>' +
+            '</div>' +
+            '<div class="callout mt small">' +
+              '<strong>Manual test:</strong> <code>npm run sync:cron</code> atau <code>bash scripts/cron-sync.sh</code><br>' +
+              '<strong>Tanpa cron OS (pakai scheduler bawaan):</strong> aktifkan "Auto-sync bawaan aplikasi" lalu Simpan.' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    bindSave();
+    bindCron(s);
+  }
+
+  function bindCron() {
+    var statusBox = document.getElementById('cronStatusBox');
+    function renderStatus(data) {
+      if (!statusBox) return;
+      var s = data || {};
+      var last = s.last_cycle || null;
+      var lastText = last ? (last.finished_at || last.started_at || '-') : '-';
+      var lastMsg = last ? ((last.failed || 0) > 0 ? ('Ada gagal: ' + (last.failed || 0)) : 'OK') : 'Belum ada siklus';
+      statusBox.innerHTML =
+        '<div class="callout ' + (s.running ? 'warning' : (s.enabled ? 'success' : '')) + '">' +
+          '<strong>Status Scheduler:</strong> ' + (s.enabled ? 'AKTIF' : 'MATI') +
+          ' | Running: ' + (s.running ? 'YA' : 'TIDAK') +
+          ' | Interval: ' + esc(String(s.interval_minutes || '-')) + ' menit' +
+          ' | Cycle: ' + esc(String(s.cycle_count || 0)) +
+          '<br><span class="small muted">Last cycle: ' + esc(String(lastText)) + ' (' + esc(lastMsg) + ')</span>' +
+        '</div>';
+    }
+
+    function loadStatus() {
+      if (!statusBox) return;
+      statusBox.innerHTML = App.loading('Memuat status scheduler...');
+      api.get('/devices/status')
+        .then(function (res) { renderStatus(res.data || {}); })
+        .catch(function (err) { statusBox.innerHTML = '<div class="callout danger">' + esc(err.message) + '</div>'; });
+    }
+
+    function buildCronLine() {
+      var days = (document.getElementById('cron_days_hint') || {}).value || '2';
+      var force = String((document.getElementById('cron_force_hint') || {}).value || '1').trim();
+      var dev = String((document.getElementById('cron_device_hint') || {}).value || '').trim();
+      var envs = [];
+      if (days && String(days) !== '2') envs.push('SYNC_DAYS=' + String(days).trim());
+      if (force && force !== '1') envs.push('SYNC_FORCE=' + force);
+      if (dev) envs.push('SYNC_DEVICE_ID=' + dev);
+      var prefix = envs.length ? envs.join(' ') + ' ' : '';
+      // Use a generic path placeholder; user can replace.
+      var pathHint = '/path/to/absensi';
+      try {
+        // best effort from current location (works when served by app)
+        var p = window.location.pathname || '';
+        if (p && p !== '/') pathHint = '/path/to/absensi';
+      } catch (e) {}
+      var line = '*/5 * * * * cd ' + pathHint + ' && ' + prefix + 'bash scripts/cron-sync.sh >/dev/null 2>&1';
+      var txt = document.getElementById('cronExample');
+      if (txt) txt.value = line + '\n\n# Contoh lain (tiap 10 menit)\n*/10 * * * * cd ' + pathHint + ' && ' + prefix + 'bash scripts/cron-sync.sh >/dev/null 2>&1\n\n# Cek log\n# tail -n 100 storage/logs/cron-sync.log';
+      return line;
+    }
+
+    var btnBuild = document.getElementById('cronBuild');
+    if (btnBuild) btnBuild.addEventListener('click', buildCronLine);
+    var btnCopy = document.getElementById('cronCopy');
+    if (btnCopy) btnCopy.addEventListener('click', function () {
+      var line = buildCronLine();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(line).then(function () { App.toast('Contoh cron disalin.', 'success'); }).catch(function () { fallbackCopy(line); });
+      } else {
+        fallbackCopy(line);
+      }
+    });
+    function fallbackCopy(text) {
+      var ta = document.getElementById('cronExample');
+      if (ta) { ta.focus(); ta.select(); try { document.execCommand('copy'); App.toast('Contoh cron disalin.', 'success'); return; } catch (e) {} }
+      App.toast('Gagal copy otomatis, silakan salin manual.', 'warning');
+    }
+
+    var startBtn = document.getElementById('cronStartScheduler');
+    if (startBtn) startBtn.addEventListener('click', function () {
+      api.post('/devices/scheduler', { enabled: true }).then(function (res) { App.toast(res.message || 'Scheduler dinyalakan.', 'success'); loadStatus(); }).catch(function (err) { App.toast(err.message, 'error'); });
+    });
+    var stopBtn = document.getElementById('cronStopScheduler');
+    if (stopBtn) stopBtn.addEventListener('click', function () {
+      api.post('/devices/scheduler', { enabled: false }).then(function (res) { App.toast(res.message || 'Scheduler dimatikan.', 'success'); loadStatus(); }).catch(function (err) { App.toast(err.message, 'error'); });
+    });
+    var syncNow = document.getElementById('cronSyncNow');
+    if (syncNow) syncNow.addEventListener('click', function () {
+      syncNow.disabled = true;
+      api.post('/devices/sync-all', { regenerate_days: 2 }).then(function (res) {
+        App.toast(res.message || 'Sync dijalankan.', 'info');
+        setTimeout(loadStatus, 1500);
+      }).catch(function (err) { App.toast(err.message, 'error'); }).finally(function(){ syncNow.disabled = false; });
+    });
+    var refresh = document.getElementById('cronRefreshStatus');
+    if (refresh) refresh.addEventListener('click', loadStatus);
+
+    buildCronLine();
+    loadStatus();
   }
 
   function paintBackup(box) {
