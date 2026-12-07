@@ -133,9 +133,17 @@ router.post(
 
     let recalculated = null;
     if (withRecalc) {
-      const from = `${result.years[0]}-01-01`;
-      const to = `${result.years[result.years.length - 1]}-12-31`;
-      recalculated = await attendance.generate({ from, to });
+      // attendance.generate() membatasi max 400 hari; hitung ulang per tahun.
+      let processed = 0;
+      let employees = 0;
+      let days = 0;
+      for (const y of result.years) {
+        const r = await attendance.generate({ from: `${y}-01-01`, to: `${y}-12-31` });
+        processed += Number(r.processed || 0);
+        employees = Math.max(employees, Number(r.employees || 0));
+        days += Number(r.days || 0);
+      }
+      recalculated = { processed, employees, days, years: result.years };
     }
 
     await audit.record({
