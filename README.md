@@ -67,13 +67,37 @@ npm run setup          # migrate + seed
 npm run dev            # atau npm start
 ```
 
-Buka `http://localhost:3000`, login bawaan:
+Buka `http://localhost:3000`, login bawaan (hasil seed demo):
 
 ```
 admin / admin123
 ```
 
 Segera ganti password lewat menu Pengguna.
+
+## Setup Production (disarankan)
+
+Untuk production, jangan pakai seed demo. Gunakan seed **admin saja** dan config production:
+
+```bash
+npm install
+cp .env.production.example .env
+# edit .env: DB_*, JWT_SECRET acak >=32 char, SEED_ADMIN_PASSWORD kuat
+npm run setup:prod      # migrate + seed admin saja (tanpa karyawan/shift demo)
+npm start
+```
+
+Atau manual:
+```bash
+npm run migrate
+SEED_ADMIN_USERNAME=admin SEED_ADMIN_PASSWORD='PasswordKuat123!' npm run seed:admin
+```
+
+Catatan production:
+- `NODE_ENV=production` + `JWT_SECRET` harus kuat (server akan menolak secret default).
+- Jangan commit `.env` / session WhatsApp / backup DB.
+- Jalankan di balik reverse proxy (Nginx/Caddy) + HTTPS.
+- Buka firewall hanya untuk port yang dibutuhkan (web 3000, PUSH 3001, FkWeb 8013 sesuai kebutuhan mesin).
 
 Health check (tanpa login):
 

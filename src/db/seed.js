@@ -12,11 +12,13 @@ const notify = require('../services/notify');
  */
 
 const DEFAULT_ADMIN = {
-  username: 'admin',
-  password: 'admin123',
-  full_name: 'Administrator',
+  username: process.env.SEED_ADMIN_USERNAME || 'admin',
+  password: process.env.SEED_ADMIN_PASSWORD || 'admin123',
+  full_name: process.env.SEED_ADMIN_FULL_NAME || 'Administrator',
   role: 'admin',
 };
+
+const ADMIN_ONLY = process.argv.includes('--admin-only') || process.argv.includes('--only=admin') || process.env.SEED_ADMIN_ONLY === 'true';
 
 const DEPARTMENTS = [
   { code: 'ADM', name: 'Administrasi' },
@@ -125,7 +127,7 @@ const SETTINGS = {
 };
 
 async function seed() {
-  console.log('[seed] Mulai...');
+  console.log('[seed] Mulai...' + (ADMIN_ONLY ? ' (admin-only)' : ''));
 
   // 1) Akun admin
   const existingAdmin = await auth.findUserByUsername(DEFAULT_ADMIN.username);
@@ -143,6 +145,24 @@ async function seed() {
     );
     console.log(`[seed] Akun admin dibuat. User: ${DEFAULT_ADMIN.username} / ${DEFAULT_ADMIN.password}`);
     console.log('[seed] !!! GANTI PASSWORD INI SETELAH LOGIN PERTAMA !!!');
+  }
+
+  if (ADMIN_ONLY) {
+    console.log('[seed] Mode admin-only: lewati data demo (unit/jabatan/shift/karyawan/template/pengaturan).');
+    const summary = await db.queryOne(
+      `SELECT
+         (SELECT COUNT(*) FROM app_users) AS users,
+         (SELECT COUNT(*) FROM departments) AS departments,
+         (SELECT COUNT(*) FROM positions) AS positions,
+         (SELECT COUNT(*) FROM shifts) AS shifts,
+         (SELECT COUNT(*) FROM employees) AS employees,
+         (SELECT COUNT(*) FROM devices) AS devices,
+         (SELECT COUNT(*) FROM payroll_components) AS payroll_components`
+    );
+    console.log('[seed] Ringkasan:');
+    console.table(summary);
+    console.log('[seed] Selesai (admin-only).');
+    return;
   }
 
   // 2) Unit kerja
