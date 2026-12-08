@@ -251,13 +251,10 @@ router.post(
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {
     const cloud_id = await resolveCloudId(req);
-    const { utc, daylight_saving_time, ntp_server, language, extra } = req.body || {};
+    const { timezone, extra } = req.body || {};
     const result = await cloud.setTime({
       cloudId: cloud_id,
-      utc,
-      daylightSavingTime: daylight_saving_time,
-      ntpServer: ntp_server,
-      language,
+      timezone,
       extra: extra || {},
     });
 
@@ -267,7 +264,7 @@ router.post(
       action: 'fingerspot_cloud.set_time',
       entity: 'device',
       entityId: null,
-      detail: { cloud_id, utc, daylight_saving_time, ntp_server, language, response: result.data },
+      detail: { cloud_id, timezone, response: result.data },
     });
 
     res.json({ ok: true, message: 'Perintah set_time dikirim ke Fingerspot Cloud (async). Hasil akhir masuk ke webhook.', data: result.data });

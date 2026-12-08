@@ -104,6 +104,8 @@
         else if (act === 'cloud') openCloudFetchModal(device.serial_number || '');
         else if (act === 'cloud-send') openCloudSetUser(device);
         else if (act === 'cloud-reg') openCloudRegOnline(device);
+        else if (act === 'cloud-set-time') openCloudSetTime(device);
+        else if (act === 'cloud-restart') openCloudRestartDevice(device);
         else if (act === 'cloud-deluser') openCloudDeleteUser(device);
         else if (act === 'edit') openForm(device, device.protocol === 'fingerspot-cloud' ? 'cloud' : 'local');
         else if (act === 'history') openHistory(device);
@@ -305,12 +307,14 @@
       { key: 'last_sync_message', label: 'Info', render: function (r) {
         return r.last_sync_message ? '<span class="small muted">' + esc(String(r.last_sync_message).slice(0, 80)) + '</span>' : '<span class="small faint">Gunakan tombol Ambil Data Cloud / User untuk operasi API</span>';
       } },
-      { key: 'aksi', label: 'Aksi', width: '420px', render: function (r) {
+      { key: 'aksi', label: 'Aksi', width: '560px', render: function (r) {
         return '<div class="btn-group">' +
           (App.can('devices:sync') ? '<button class="btn sm" data-act="test" data-id="' + r.id + '">Tes Config</button>' : '') +
           (App.can('devices:sync') ? '<button class="btn sm" data-act="cloud" data-id="' + r.id + '">Ambil Data</button>' : '') +
           (App.can('devices:sync') ? '<button class="btn sm primary" data-act="cloud-send" data-id="' + r.id + '">Kirim Karyawan</button>' : '') +
           (App.can('devices:sync') ? '<button class="btn sm" data-act="cloud-reg" data-id="' + r.id + '">Reg Online</button>' : '') +
+          (App.can('devices:sync') ? '<button class="btn sm" data-act="cloud-set-time" data-id="' + r.id + '">Set Zona Waktu</button>' : '') +
+          (App.can('devices:sync') ? '<button class="btn sm danger" data-act="cloud-restart" data-id="' + r.id + '">Restart</button>' : '') +
           (App.can('devices:sync') ? '<button class="btn sm danger" data-act="cloud-deluser" data-id="' + r.id + '">Hapus User Cloud</button>' : '') +
           (App.can('devices:write') ? '<button class="btn sm" data-act="edit" data-id="' + r.id + '">Ubah</button>' : '') +
           (App.can('devices:write') ? '<button class="btn sm danger" data-act="delete" data-id="' + r.id + '">Hapus Perangkat</button>' : '') +
@@ -985,7 +989,7 @@
           '<button class="btn sm" id="btnPushEmployee">Kirim Karyawan ke Mesin (FkWeb)</button>' +
           '<button class="btn sm" id="btnCloudSetUser">Kirim User via Cloud API</button>' +
           '<button class="btn sm" id="btnCloudRegOnline">Reg Online via Cloud API</button>' +
-          '<button class="btn sm" id="btnCloudSetTime">Set Waktu (Cloud)</button>' +
+          '<button class="btn sm" id="btnCloudSetTime">Set Zona Waktu (Cloud)</button>' +
           '<button class="btn sm danger" id="btnCloudRestart">Restart Mesin (Cloud)</button>' +
         '</div>' +
         '<div id="cloudFetchBox" class="callout" style="margin:10px 0;display:none">' +
@@ -1989,22 +1993,25 @@
   function openCloudSetTime(device) {
     var tzGuess = '';
     try { tzGuess = String(Intl.DateTimeFormat().resolvedOptions().timeZone || ''); } catch (e) { tzGuess = ''; }
+    var tzValue = tzGuess || 'Asia/Jakarta';
     App.modal({
-      title: 'Set Waktu Mesin (Fingerspot Cloud)',
+      title: 'Set Zona Waktu Mesin (Fingerspot Cloud)',
       bodyHtml:
         '<div class="form-grid">' +
           '<div class="field"><label>Cloud ID / Serial</label><input id="cstCloudId" value="' + esc(device.serial_number || '') + '"></div>' +
-          '<div class="field"><label>UTC Offset (opsional)</label><input id="cstUtc" placeholder="contoh: +07:00 atau 7"></div>' +
-          '<div class="field"><label>Daylight Saving (opsional)</label><select id="cstDst">' +
-            '<option value="">(jangan kirim)</option>' +
-            '<option value="0">0 - Nonaktif</option>' +
-            '<option value="1">1 - Aktif</option>' +
-          '</select></div>' +
-          '<div class="field"><label>NTP Server (opsional)</label><input id="cstNtp" placeholder="contoh: pool.ntp.org"></div>' +
-          '<div class="field full"><label>Language (opsional)</label><input id="cstLang" placeholder="opsional, tergantung dukungan device/API"></div>' +
+          '<div class="field full"><label>Zona Waktu IANA</label>' +
+            '<input id="cstTimezone" list="cstTimezoneList" value="' + esc(tzValue) + '" placeholder="Asia/Jakarta">' +
+            '<datalist id="cstTimezoneList">' +
+              '<option value="Asia/Jakarta"></option>' +
+              '<option value="Asia/Makassar"></option>' +
+              '<option value="Asia/Jayapura"></option>' +
+              '<option value="UTC"></option>' +
+              '<option value="Asia/Singapore"></option>' +
+            '</datalist>' +
+          '</div>' +
         '</div>' +
-        '<div class="callout small mt">Mengirim perintah <code>set_time</code> via Fingerspot Cloud API (async). Hasil akhir masuk ke webhook. Pada beberapa mesin, perintah ini dapat memicu restart.' +
-        (tzGuess ? '<br>Timezone browser terdeteksi: <code>' + esc(tzGuess) + '</code> (isi UTC offset manual sesuai kebutuhan).' : '') +
+        '<div class="callout small mt">Mengirim perintah <code>set_time</code> via Fingerspot Cloud API (async). Field <code>timezone</code> memakai nama zona waktu IANA, contoh <code>Asia/Jakarta</code>. Hasil akhir masuk ke webhook.' +
+        '<br>Timezone browser terdeteksi: <code>' + esc(tzValue) + '</code>. Untuk Mesin Absensi Lain, perintah ini dapat memicu restart.' +
         '</div>',
       actions: [
         { label: 'Batal' },
@@ -2016,13 +2023,9 @@
   async function submitCloudSetTime(el) {
     var cloud_id = String((el.querySelector('#cstCloudId') || {}).value || '').trim();
     if (!cloud_id) { App.toast('Cloud ID / Serial wajib diisi.', 'error'); return false; }
-    var payload = {
-      cloud_id: cloud_id,
-      utc: String((el.querySelector('#cstUtc') || {}).value || '').trim(),
-      daylight_saving_time: String((el.querySelector('#cstDst') || {}).value || '').trim(),
-      ntp_server: String((el.querySelector('#cstNtp') || {}).value || '').trim(),
-      language: String((el.querySelector('#cstLang') || {}).value || '').trim()
-    };
+    var timezone = String((el.querySelector('#cstTimezone') || {}).value || '').trim();
+    if (!timezone) { App.toast('Zona waktu wajib diisi. Contoh: Asia/Jakarta.', 'error'); return false; }
+    var payload = { cloud_id: cloud_id, timezone: timezone };
     try {
       var res = await api.post('/fingerspot-cloud/set-time', payload);
       App.toast(res.message || 'Perintah set_time dikirim.', 'success');

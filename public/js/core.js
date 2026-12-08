@@ -600,6 +600,12 @@ belum: 'Belum Absen',
     return { el: backdrop, close: close };
   }
 
+  /** Tutup modal teratas. Aman dipanggil setelah async onClick selesai. */
+  function closeModal() {
+    var record = openModals[openModals.length - 1];
+    if (record && record.el && typeof record.el.closeModal === 'function') record.el.closeModal();
+  }
+
   function confirmDialog(opts) {
     var o = opts || {};
     return modal({
@@ -776,6 +782,7 @@ belum: 'Belum Absen',
     // ui
     toast: toast,
     modal: modal,
+    closeModal: closeModal,
     confirm: confirmDialog,
     table: table,
     badge: statusBadge,

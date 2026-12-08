@@ -217,21 +217,18 @@ async function getAllPin({ cloudId, transId }) {
   return logged('get_all_pin', cloud_id, payload.trans_id, payload, () => callApi('/get_all_pin', payload));
 }
 
-async function setTime({ cloudId, utc, daylightSavingTime, ntpServer, language, transId, extra = {} }) {
+async function setTime({ cloudId, timezone, transId, extra = {} }) {
   const cloud_id = String(cloudId || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
+
+  const timezoneName = String((extra && extra.timezone) || timezone || '').trim();
+  if (!timezoneName) throw badRequest('timezone wajib diisi. Contoh: Asia/Jakarta.');
 
   const payload = {
     trans_id: transId || makeTransId('settime'),
     cloud_id,
-    ...extra,
+    timezone: timezoneName,
   };
-  if (utc !== undefined && utc !== null && String(utc).trim() !== '') payload.utc = String(utc).trim();
-  if (daylightSavingTime !== undefined && daylightSavingTime !== null && String(daylightSavingTime).trim() !== '') {
-    payload.daylight_saving_time = String(daylightSavingTime).trim();
-  }
-  if (ntpServer !== undefined && ntpServer !== null && String(ntpServer).trim() !== '') payload.ntp_server = String(ntpServer).trim();
-  if (language !== undefined && language !== null && String(language).trim() !== '') payload.language = String(language).trim();
 
   return logged('set_time', cloud_id, payload.trans_id, payload, () => callApi('/set_time', payload));
 }

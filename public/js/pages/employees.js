@@ -15,6 +15,20 @@
   var rows = [];
   var meta = {};
   var stats = {};
+  var showFingerprintColumn = readShowFingerprintColumn();
+
+  function readShowFingerprintColumn() {
+    try {
+      var stored = window.localStorage.getItem('employees.show_fingerprint');
+      return stored === null ? true : stored !== '0' && stored !== 'false';
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function persistShowFingerprintColumn() {
+    try { window.localStorage.setItem('employees.show_fingerprint', showFingerprintColumn ? '1' : '0'); } catch (e) {}
+  }
 
   window.Pages.employees = function (root) {
     root.innerHTML =
@@ -48,9 +62,10 @@
         '</div>' +
         '<div class="card-header">' +
           '<div class="btn-group">' +
+            '<button class="btn" id="empToggleFingerprint" type="button">Sembunyikan Sidik Jari</button>' +
             (App.can('employees:write') ? '<button class="btn primary" id="empAdd">+ Tambah Karyawan</button>' : '') +
             (App.can('employees:write') ? '<button class="btn" id="empImport">Impor CSV</button>' : '') +
-            '<a class="btn" href="/api/employees/template">Unduh Template CSV</a>' +
+            '<button class="btn" id="empTemplate" type="button">Unduh Template CSV</button>' +
           '</div>' +
           '<div class="small muted" id="empCount"></div>' +
         '</div>' +
@@ -116,11 +131,23 @@
       load();
     });
 
+    var toggleFingerprint = document.getElementById('empToggleFingerprint');
+    if (toggleFingerprint) {
+      toggleFingerprint.addEventListener('click', function () {
+        showFingerprintColumn = !showFingerprintColumn;
+        persistShowFingerprintColumn();
+        paint();
+      });
+    }
+
     var add = document.getElementById('empAdd');
     if (add) add.addEventListener('click', function () { openForm(null); });
 
     var imp = document.getElementById('empImport');
     if (imp) imp.addEventListener('click', openImport);
+
+    var templateBtn = document.getElementById('empTemplate');
+    if (templateBtn) templateBtn.addEventListener('click', function () { downloadEmployeeTemplate(templateBtn); });
 
     var table = document.getElementById('empTable');
     table.addEventListener('click', function (ev) {
@@ -135,6 +162,30 @@
       else if (act === 'detail') openDetail(row.id);
       else if (act === 'delete') doDelete(row);
     });
+  }
+
+  function downloadEmployeeTemplate(btn) {
+    var oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Mengunduh...';
+
+    api.download('/employees/template')
+      .then(function (res) {
+        var url = URL.createObjectURL(res.blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = res.filename || 'template-karyawan.csv';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+        App.toast('Template CSV diunduh.', 'success');
+      })
+      .catch(function (err) { App.toast('Gagal mengunduh template: ' + err.message, 'error'); })
+      .then(function () {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      });
   }
 
   function loadStats() {
@@ -225,10 +276,21 @@
       } },
     ];
 
-    box.innerHTML = App.table(columns, rows, {
+    var visibleColumns = columns.filter(function (col) {
+      return showFingerprintColumn || col.key !== 'fingerprint_status';
+    });
+
+    box.innerHTML = App.table(visibleColumns, rows, {
       empty: 'Tidak ada karyawan yang cocok dengan filter.',
       emptyIcon: '&#128101;',
     });
+
+    var toggleFingerprint = document.getElementById('empToggleFingerprint');
+    if (toggleFingerprint) {
+      toggleFingerprint.textContent = showFingerprintColumn ? 'Sembunyikan Sidik Jari' : 'Tampilkan Sidik Jari';
+      toggleFingerprint.setAttribute('aria-pressed', showFingerprintColumn ? 'true' : 'false');
+      toggleFingerprint.title = showFingerprintColumn ? 'Sembunyikan kolom Sidik Jari' : 'Tampilkan kolom Sidik Jari';
+    }
 
     var pager = document.getElementById('empPager');
     if ((meta.total_pages || 0) > 1) {
