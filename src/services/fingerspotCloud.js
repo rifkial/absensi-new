@@ -375,7 +375,9 @@ async function importAttlogs({ cloudId, startDate, endDate, deviceId = null }) {
         '',
       ]
     );
-    if (res.affectedRows === 1) inserted += 1;
+    // MariaDB melaporkan affectedRows=1 baik untuk insert baru maupun duplicate no-op.
+    // insertId hanya diisi untuk baris baru; changedRows tidak menandakan insert.
+    if (Number(res.insertId || 0) > 0) inserted += 1;
     else duplicated += 1;
   }
 

@@ -19,6 +19,8 @@
     "scan": "node tools/scan.js",
     "sync": "node tools/sync-once.js",
     "sync:cron": "bash scripts/cron-sync.sh",
+    "sync:fingerspot-cloud": "node tools/fingerspot-cloud-sync-once.js",
+    "sync:fingerspot-cloud:cron": "bash scripts/cron-fingerspot-cloud-sync.sh",
     "test": "node --test \"test/**/*.test.js\"",
     "build": "npm test",
     "lint": "eslint ."

@@ -10,3 +10,11 @@
 
 # Alternatif: pakai npm (pastikan PATH node tersedia di cron)
 # */5 * * * * cd /Volumes/data/project/absensi && npm run sync -- --force --days 2 >> storage/logs/cron-sync.log 2>&1
+
+# Fingerspot Cloud API - Ambil Data / sync log cloud tiap 5 menit
+# FINGERSPOT_CLOUD_ID=XXXXX FINGERSPOT_CLOUD_DAYS=1
+*/5 * * * * cd /Volumes/data/project/absensi && FINGERSPOT_CLOUD_DAYS=1 bash scripts/cron-fingerspot-cloud-sync.sh >/dev/null 2>&1
+
+# Varian rentang tanggal (skrip memecah rentang menjadi query Fingerspot maksimal 2 hari)
+# FINGERSPOT_CLOUD_START_DATE=YYYY-MM-DD FINGERSPOT_CLOUD_END_DATE=YYYY-MM-DD
+# */5 * * * * cd /Volumes/data/project/absensi && FINGERSPOT_CLOUD_START_DATE=YYYY-MM-DD FINGERSPOT_CLOUD_END_DATE=YYYY-MM-DD bash scripts/cron-fingerspot-cloud-sync.sh >/dev/null 2>&1

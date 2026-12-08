@@ -720,13 +720,38 @@
             '</div>' +
           '</div>' +
         '</div>' +
+
+        '<div class="card">' +
+          '<div class="card-header"><div><h2 class="card-title">Fingerspot Cloud Sync Log (Cronjob OS)</h2>' +
+          '<p class="card-subtitle">Ambil Data Fingerspot Cloud API + sync log cloud lewat cron OS</p></div></div>' +
+          '<div class="card-body">' +
+            '<div class="callout small">' +
+              'Script: <code>scripts/cron-fingerspot-cloud-sync.sh</code><br>' +
+              'Log: <code>storage/logs/cron-fingerspot-cloud-sync.log</code><br>' +
+              'Lock (anti overlap): <code>storage/locks/cron-fingerspot-cloud-sync.lock</code><br>' +
+              'Sync log cloud: <code>POST /api/fingerspot-cloud/sync-attlog</code> / <code>get_attlog</code>' +
+            '</div>' +
+            '<div class="field mt"><label>Contoh Crontab Fingerspot Cloud (tiap 5 menit)</label>' +
+              '<textarea id="cronFingerspotCloudExample" rows="6" readonly style="width:100%;font-family:monospace;font-size:12px"></textarea>' +
+              '<span class="help">Isi Cloud ID di Pengaturan Fingerspot Cloud atau env <code>FINGERSPOT_CLOUD_ID</code>. Fingerspot <code>get_attlog</code> rentang per permintaan maksimal 2 hari; skrip otomatis memecah rentang.</span>' +
+            '</div>' +
+            '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">' +
+              '<button class="btn sm" id="cronFingerspotCloudCopy" type="button">Copy Fingerspot Cloud Cron</button>' +
+              '<button class="btn sm" id="cronFingerspotCloudBuild" type="button">Update Contoh</button>' +
+            '</div>' +
+            '<div class="callout mt small">' +
+              '<strong>Manual test:</strong> <code>npm run sync:fingerspot-cloud</code> atau <code>bash scripts/cron-fingerspot-cloud-sync.sh</code><br>' +
+              '<strong>Env:</strong> <code>FINGERSPOT_CLOUD_ID</code>, <code>FINGERSPOT_CLOUD_DAYS=1</code>, <code>FINGERSPOT_CLOUD_START_DATE</code>, <code>FINGERSPOT_CLOUD_END_DATE</code>, <code>FINGERSPOT_CLOUD_DEVICE_ID</code>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
       '</div>';
 
     bindSave();
     bindCron(s);
   }
 
-  function bindCron() {
+  function bindCron(s) {
     var statusBox = document.getElementById('cronStatusBox');
     function renderStatus(data) {
       if (!statusBox) return;
@@ -774,6 +799,31 @@
       return line;
     }
 
+    function shQuote(value) {
+      return "'" + String(value || '').replace(/'/g, "'\\''") + "'";
+    }
+
+    function buildFingerspotCloudCronLine() {
+      var pathHint = '/path/to/absensi';
+      var cloudId = String((document.getElementById('fingerspot_cloud_cloud_id') || {}).value || (s && s.fingerspot_cloud_cloud_id) || '').trim();
+      var cloudEnv = cloudId ? 'FINGERSPOT_CLOUD_ID=' + shQuote(cloudId) + ' ' : '';
+      var line =
+        '*/5 * * * * cd ' + pathHint + ' && ' +
+        cloudEnv +
+        'FINGERSPOT_CLOUD_DAYS=1 bash scripts/cron-fingerspot-cloud-sync.sh >/dev/null 2>&1';
+      var txt = document.getElementById('cronFingerspotCloudExample');
+      if (txt) {
+        txt.value =
+          line +
+          '\n\n# Varian otomatis rentang hari terakhir: FINGERSPOT_CLOUD_DAYS=1 hari ini; FINGERSPOT_CLOUD_DAYS=2 kemarin + hari ini.\n' +
+          '*/5 * * * * cd ' + pathHint + ' && ' + cloudEnv + 'FINGERSPOT_CLOUD_DAYS=2 bash scripts/cron-fingerspot-cloud-sync.sh >/dev/null 2>&1\n\n' +
+          '# Varian rentang tanggal manual (skrip memecah query Fingerspot maksimal 2 hari per request):\n' +
+          '# */5 * * * * cd ' + pathHint + ' && ' + cloudEnv + 'FINGERSPOT_CLOUD_START_DATE=YYYY-MM-DD FINGERSPOT_CLOUD_END_DATE=YYYY-MM-DD bash scripts/cron-fingerspot-cloud-sync.sh >/dev/null 2>&1\n\n' +
+          '# Cek log\n# tail -n 100 storage/logs/cron-fingerspot-cloud-sync.log';
+      }
+      return line;
+    }
+
     var btnBuild = document.getElementById('cronBuild');
     if (btnBuild) btnBuild.addEventListener('click', buildCronLine);
     var btnCopy = document.getElementById('cronCopy');
@@ -788,6 +838,23 @@
     function fallbackCopy(text) {
       var ta = document.getElementById('cronExample');
       if (ta) { ta.focus(); ta.select(); try { document.execCommand('copy'); App.toast('Contoh cron disalin.', 'success'); return; } catch (e) {} }
+      App.toast('Gagal copy otomatis, silakan salin manual.', 'warning');
+    }
+
+    var btnFingerspotCloudBuild = document.getElementById('cronFingerspotCloudBuild');
+    if (btnFingerspotCloudBuild) btnFingerspotCloudBuild.addEventListener('click', buildFingerspotCloudCronLine);
+    var btnFingerspotCloudCopy = document.getElementById('cronFingerspotCloudCopy');
+    if (btnFingerspotCloudCopy) btnFingerspotCloudCopy.addEventListener('click', function () {
+      var line = buildFingerspotCloudCronLine();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(line).then(function () { App.toast('Contoh Fingerspot Cloud cron disalin.', 'success'); }).catch(function () { fallbackCopyFingerspotCloud(line); });
+      } else {
+        fallbackCopyFingerspotCloud(line);
+      }
+    });
+    function fallbackCopyFingerspotCloud(text) {
+      var ta = document.getElementById('cronFingerspotCloudExample');
+      if (ta) { ta.value = text; ta.focus(); ta.select(); try { document.execCommand('copy'); App.toast('Contoh Fingerspot Cloud cron disalin.', 'success'); return; } catch (e) {} }
       App.toast('Gagal copy otomatis, silakan salin manual.', 'warning');
     }
 
@@ -811,6 +878,7 @@
     if (refresh) refresh.addEventListener('click', loadStatus);
 
     buildCronLine();
+    buildFingerspotCloudCronLine();
     loadStatus();
   }
 

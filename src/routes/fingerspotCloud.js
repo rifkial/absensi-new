@@ -141,12 +141,19 @@ router.post(
       deviceId: device_id || null,
     });
 
-    // Regenerate rekap harian untuk rentang tanggal log yang terpengaruh (best-effort).
+    // Regenerate rekap harian untuk rentang tanggal yang dipilih / log yang terpengaruh (best-effort).
     let regenerated = null;
-    if (result.affected_start && result.affected_end) {
+    const requestedStart = start_date ? String(start_date).slice(0, 10) : null;
+    const requestedEnd = end_date ? String(end_date).slice(0, 10) : null;
+    const regenFrom = requestedStart || result.affected_start || requestedEnd;
+    const regenTo = requestedEnd || result.affected_end || requestedStart;
+    if (regenFrom && regenTo) {
       try {
         const attendance = require('../services/attendance');
-        regenerated = await attendance.regenerateRange(result.affected_start, result.affected_end);
+        regenerated = await attendance.generate({
+          from: regenFrom,
+          to: regenTo,
+        });
       } catch (e) {
         regenerated = { error: e.message };
       }
