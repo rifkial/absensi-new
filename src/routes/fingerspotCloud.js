@@ -223,8 +223,8 @@ router.post(
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {
     const cloud_id = await resolveCloudId(req);
-    const { pin, type } = req.body || {};
-    const result = await cloud.registerOnline({ cloudId: cloud_id, pin, type });
+    const { pin, type, verification } = req.body || {};
+    const result = await cloud.registerOnline({ cloudId: cloud_id, pin, type, verification });
 
     await audit.record({
       userId: req.user.id,
@@ -232,7 +232,7 @@ router.post(
       action: 'fingerspot_cloud.register_online',
       entity: 'device_user',
       entityId: null,
-      detail: { cloud_id, pin, type, response: result.data },
+      detail: { cloud_id, pin, type, verification, response: result.data },
     });
 
     res.json({ ok: true, message: 'Perintah reg_online dikirim (async). Hasilnya akan masuk ke webhook.', data: result.data });

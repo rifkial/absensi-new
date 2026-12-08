@@ -1,6 +1,6 @@
 'use strict';
 
-const { getConfig } = require('../../services/fingerspotCloud');
+const { getConfig, getDevice } = require('../../services/fingerspotCloud');
 
 const fingerspotCloudAdapter = {
   protocol: 'fingerspot-cloud',
@@ -20,11 +20,61 @@ const fingerspotCloudAdapter = {
     if (!cloudId) {
       return { ok: false, message: 'Cloud ID / Serial Number perangkat belum diisi.' };
     }
-    // Tes ringan: pastikan config ada. Tes koneksi API nyata tersedia via tombol Ambil Data Cloud.
+
+    // Tes koneksi nyata: POST /api/get_device. Balasan Fingerspot bersifat sinkron.
+    const result = await getDevice({ cloudId });
+    const raw = result && result.data ? result.data : {};
+    if (raw.success === false || String(raw.success || '').toLowerCase() === 'false') {
+      return {
+        ok: false,
+        message: raw.message || raw.error || raw.msg || raw.error_code || 'Fingerspot Cloud menolak permintaan.',
+        info: { cloud_id: cloudId, mode: 'fingerspot-cloud', response: raw },
+      };
+    }
+
+    const data = raw.data || raw.device || raw;
+    const pick = (obj, keys) => {
+      for (const key of keys) {
+        if (obj && obj[key] !== undefined && obj[key] !== null && obj[key] !== '') return obj[key];
+      }
+      return null;
+    };
+    const pickNumber = (obj, keys) => {
+      const value = pick(obj, keys);
+      if (value === null || value === undefined || value === '') return null;
+      const n = Number(value);
+      return Number.isFinite(n) ? n : value;
+    };
+
+    const info = {
+      cloud_id: String(pick(data, ['cloud_id', 'id', 'serial_number']) || cloudId),
+      mode: 'fingerspot-cloud',
+      trans_id: raw.trans_id || null,
+    };
+
+    const deviceName = pick(data, ['device_name', 'name', 'deviceName', 'cloud_device_name']);
+    const webhookUrl = pick(data, ['webhook_url', 'webhookUrl', 'callback_url']);
+    const createdAt = pick(data, ['created_at', 'createdAt', 'registered_at']);
+    const lastActivity = pick(data, ['last_activity', 'lastActivity', 'last_seen']);
+    const firmwareVersion = pick(data, ['firmwareVersion', 'firmware_version', 'firmware', 'version']);
+    const users = pickNumber(data, ['users', 'user_count', 'total_user', 'total_users', 'user_total', 'jumlah_user']);
+    const fingers = pickNumber(data, ['fingers', 'finger', 'finger_count', 'fingerprint_count', 'total_finger', 'jumlah_sidik_jari']);
+    const records = pickNumber(data, ['records', 'records_count', 'log_count', 'total_log', 'total_records', 'log_stored', 'jumlah_log']);
+
+    if (deviceName) info.device_name = String(deviceName);
+    if (webhookUrl) info.webhook_url = String(webhookUrl);
+    if (createdAt) info.created_at = String(createdAt);
+    if (lastActivity) info.last_activity = String(lastActivity);
+    if (firmwareVersion) info.firmwareVersion = String(firmwareVersion);
+    if (users !== null) info.users = users;
+    if (fingers !== null) info.fingers = fingers;
+    if (records !== null) info.records = records;
+
+    const namePart = info.device_name ? ` - ${info.device_name}` : '';
     return {
       ok: true,
-      message: `Konfigurasi cloud siap (Cloud ID: ${cloudId}). Gunakan tombol "Ambil Data Cloud" / menu User untuk operasi API.`,
-      info: { cloud_id: cloudId, mode: 'fingerspot-cloud' },
+      message: `Koneksi Fingerspot Cloud API OK. Cloud ID: ${info.cloud_id}${namePart}`,
+      info,
     };
   },
 

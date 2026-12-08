@@ -770,7 +770,46 @@
 
     api.post('/devices/' + device.id + '/test')
       .then(function (res) {
+        if (res.ok === false) throw new Error(res.message || 'Koneksi gagal.');
+
         var info = res.info || res.data || {};
+        var rows;
+        if (device.protocol === 'fingerspot-cloud') {
+          rows = [
+            { label: 'Cloud ID', value: info.cloud_id || device.serial_number || '-' },
+            { label: 'Protokol', value: protocolLabel(device.protocol) },
+            { label: 'Nama Perangkat Cloud', value: info.device_name || info.cloud_device_name || '-' },
+            { label: 'Webhook URL', value: info.webhook_url || '-' },
+            { label: 'Dibuat', value: info.created_at || '-' },
+            { label: 'Aktivitas Terakhir', value: info.last_activity || '-' },
+            {
+              label: 'Versi Firmware',
+              value: info.firmwareVersion || info.firmware_version || 'Tidak disertakan Fingerspot Cloud',
+            },
+            {
+              label: 'Jumlah User',
+              value: info.users !== undefined && info.users !== null ? App.formatNumber(info.users) : 'Tidak disertakan API cloud; gunakan Cek User Cloud vs Lokal',
+            },
+            {
+              label: 'Jumlah Sidik Jari',
+              value: info.fingers !== undefined && info.fingers !== null ? App.formatNumber(info.fingers) : 'Tidak disertakan Fingerspot Cloud',
+            },
+            {
+              label: 'Log Tersimpan',
+              value: info.records !== undefined && info.records !== null ? App.formatNumber(info.records) : 'Tidak disertakan API cloud; gunakan Sync Log Cloud',
+            },
+          ];
+        } else {
+          rows = [
+            { label: 'Alamat', value: (device.ip_address || '-') + ':' + device.port },
+            { label: 'Protokol', value: protocolLabel(device.protocol) },
+            { label: 'Versi Firmware', value: info.firmwareVersion || '-' },
+            { label: 'Jumlah User', value: info.users !== undefined ? App.formatNumber(info.users) : '-' },
+            { label: 'Jumlah Sidik Jari', value: info.fingers !== undefined ? App.formatNumber(info.fingers) : '-' },
+            { label: 'Log Tersimpan', value: info.records !== undefined ? App.formatNumber(info.records) : '-' },
+          ];
+        }
+
         App.modal({
           title: 'Hasil Uji Koneksi: ' + device.name,
           bodyHtml:
@@ -779,23 +818,23 @@
             App.table([
               { key: 'label', label: 'Informasi' },
               { key: 'value', label: 'Nilai' },
-            ], [
-              { label: 'Alamat', value: (device.ip_address || '-') + ':' + device.port },
-              { label: 'Protokol', value: protocolLabel(device.protocol) },
-              { label: 'Versi Firmware', value: info.firmwareVersion || '-' },
-              { label: 'Jumlah User', value: info.users !== undefined ? App.formatNumber(info.users) : '-' },
-              { label: 'Jumlah Sidik Jari', value: info.fingers !== undefined ? App.formatNumber(info.fingers) : '-' },
-              { label: 'Log Tersimpan', value: info.records !== undefined ? App.formatNumber(info.records) : '-' },
-            ], { empty: 'Mesin tidak memberikan informasi tambahan.' }),
+            ], rows, { empty: 'Mesin tidak memberikan informasi tambahan.' }),
           actions: [{ label: 'Tutup' }],
         });
       })
       .catch(function (err) {
-        App.modal({
-          title: 'Hasil Uji Koneksi: ' + device.name,
-          bodyHtml:
-            '<div class="callout danger"><strong>Koneksi gagal</strong>' + esc(err.message) + '</div>' +
-            '<h4 style="margin:14px 0 8px">Langkah Troubleshooting</h4>' +
+        var troubleshooting;
+        if (device.protocol === 'fingerspot-cloud') {
+          troubleshooting =
+            '<ol class="small" style="padding-left:20px;line-height:1.9">' +
+              '<li>Pastikan <strong>Fingerspot Cloud API</strong> aktif di Pengaturan.</li>' +
+              '<li>Pastikan Bearer Token API benar dan belum kedaluwarsa.</li>' +
+              '<li>Pastikan <strong>Cloud ID / Serial Number</strong> sesuai perangkat di portal Fingerspot.</li>' +
+              '<li>Periksa Base URL API, biasanya <code>https://developer.fingerspot.io/api</code>.</li>' +
+              '<li>Pastikan mesin pernah online / terdaftar di Fingerspot Cloud.</li>' +
+            '</ol>';
+        } else {
+          troubleshooting =
             '<ol class="small" style="padding-left:20px;line-height:1.9">' +
               '<li>Pastikan komputer dan mesin berada di jaringan yang sama. Coba <code>ping ' + esc(device.ip_address || '') + '</code>.</li>' +
               '<li>Buka menu <strong>Comm / Network</strong> pada mesin, pastikan mode <strong>Ethernet</strong> dan IP benar.</li>' +
@@ -804,7 +843,13 @@
               '<li>Periksa firewall Windows: izinkan Node.js untuk jaringan privat.</li>' +
               '<li>Jika mesin memakai password, isi password perangkat dengan benar.</li>' +
               '<li>Coba gunakan tool <code>npm run probe -- ' + esc(device.ip_address || '') + '</code> dari terminal.</li>' +
-            '</ol>',
+            '</ol>';
+        }
+        App.modal({
+          title: 'Hasil Uji Koneksi: ' + device.name,
+          bodyHtml:
+            '<div class="callout danger"><strong>Koneksi gagal</strong>' + esc(err.message) + '</div>' +
+            '<h4 style="margin:14px 0 8px">Langkah Troubleshooting</h4>' + troubleshooting,
           actions: [{ label: 'Tutup' }],
         });
       })
@@ -1329,9 +1374,11 @@
       '<div class="form-grid" style="margin-bottom:10px">' +
         '<div class="field"><label>Cloud ID / Serial</label><input id="' + prefix + 'CloudId" value="' + esc(opts.cloudId || '') + '" placeholder="Cloud ID / SN"></div>' +
         (opts.showType ? '<div class="field"><label>Tipe Registrasi</label><select id="' + prefix + 'Type">' +
-          '<option value="1">Fingerprint (1)</option>' +
-          '<option value="face">Face (face/12, tergantung device)</option>' +
-          '<option value="card">Card (card/14)</option>' +
+          '<option value="0">Fingerprint / Telunjuk (0)</option>' +
+          '<option value="1">Fingerprint lain (1-9)</option>' +
+          '<option value="12">Face (12)</option>' +
+          '<option value="14">Card / RFID (14)</option>' +
+          '<option value="13">Vein (13)</option>' +
         '</select></div>' : '') +
         (opts.showPrivilege ? '<div class="field"><label>Privilege Default</label><select id="' + prefix + 'Priv"><option value="1">User (1)</option><option value="2">Admin (2 / sesuai device)</option></select></div>' : '') +
       '</div>' +
@@ -1930,7 +1977,7 @@
   async function submitCloudRegOnline(el) {
     var cloudId = String((el.querySelector('#croCloudId') || {}).value || '').trim();
     if (!cloudId) { App.toast('Cloud ID / Serial wajib diisi.', 'error'); return false; }
-    var type = String((el.querySelector('#croType') || {}).value || '1');
+    var type = String((el.querySelector('#croType') || {}).value || '0');
     var items = collectCloudItems(el, 'cro', false);
     if (!items) return false;
     await runCloudBatch(el, 'cro', items, function (it) {

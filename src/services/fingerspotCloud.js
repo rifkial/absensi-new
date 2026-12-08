@@ -53,10 +53,19 @@ async function callApi(path, payload) {
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
     if (!res.ok) {
-      const msg = (data && (data.message || data.error || data.msg)) || `HTTP ${res.status}`;
+      const msg = (data && (data.message || data.error || data.msg || data.error_code)) || `HTTP ${res.status}`;
       const err = new Error(`Fingerspot Cloud API error: ${msg}`);
       err.status = res.status;
       err.data = data;
+      throw err;
+    }
+    // Fingerspot bisa menjawab HTTP 200 dengan success=false + error_code.
+    if (data && String(data.success).toLowerCase() === 'false') {
+      const msg = data.message || data.error || data.msg || data.error_code || 'Permintaan ditolak Fingerspot Cloud.';
+      const err = new Error(`Fingerspot Cloud API error: ${msg}`);
+      err.status = res.status;
+      err.data = data;
+      err.errorCode = data.error_code || null;
       throw err;
     }
     return { ok: true, status: res.status, data };
@@ -148,10 +157,12 @@ async function setUserInfo({ cloudId, pin, name, privilege = 1, password = '', t
       name: nameStr,
       privilege: String(privilege ?? 1),
       password: String(password || ''),
+      // Fingerspot menolak ERR_02 bila field template tidak ada; kosong berarti tanpa template.
+      template: template ? String(template) : '',
       ...extra,
     },
   };
-  if (template) payload.data.template = String(template);
+  payload.data.template = payload.data.template == null ? '' : String(payload.data.template);
   return logged('set_userinfo', cloud_id, payload.trans_id, payload, () => callApi('/set_userinfo', payload));
 }
 
@@ -164,7 +175,18 @@ async function deleteUserInfo({ cloudId, pin, transId }) {
   return logged('delete_userinfo', cloud_id, payload.trans_id, payload, () => callApi('/delete_userinfo', payload));
 }
 
-async function registerOnline({ cloudId, pin, type, transId }) {
+function normalizeVerification(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (!raw) return '0';
+  // Kompatibilitas nama UI lama → kode verification Fingerspot.
+  if (raw === 'fingerprint') return '0';
+  if (raw === 'face') return '12';
+  if (raw === 'vein') return '13';
+  if (raw === 'card') return '14';
+  return raw;
+}
+
+async function registerOnline({ cloudId, pin, type, verification, transId }) {
   const cloud_id = String(cloudId || '').trim();
   const pinStr = String(pin || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
@@ -173,8 +195,9 @@ async function registerOnline({ cloudId, pin, type, transId }) {
     trans_id: transId || makeTransId('reg'),
     cloud_id,
     pin: pinStr,
+    // Fingerspot reg_online membutuhkan `verification`, bukan `type`.
+    verification: normalizeVerification(verification ?? type ?? '0'),
   };
-  if (type !== undefined && type !== null && String(type).trim() !== '') payload.type = String(type).trim();
   return logged('reg_online', cloud_id, payload.trans_id, payload, () => callApi('/reg_online', payload));
 }
 
@@ -227,22 +250,21 @@ async function restartDevice({ cloudId, transId, extra = {} }) {
 async function getAttlog({ cloudId, startDate, endDate, transId, extra = {} }) {
   const cloud_id = String(cloudId || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
+
+  // Fingerspot API mewajibkan start_date + end_date (YYYY-MM-DD), rentang maksimal 2 hari.
+  const today = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+  const start_date = String(startDate || endDate || todayStr).slice(0, 10);
+  const end_date = String(endDate || startDate || todayStr).slice(0, 10);
+
   const payload = {
     trans_id: transId || makeTransId('attlog'),
     cloud_id,
+    start_date,
+    end_date,
     ...extra,
   };
-  // Nama field tanggal bisa berbeda antar implementasi; kirim beberapa alias umum.
-  if (startDate) {
-    payload.start_date = String(startDate).slice(0, 10);
-    payload.start_time = String(startDate).slice(0, 10);
-    payload.date_start = String(startDate).slice(0, 10);
-  }
-  if (endDate) {
-    payload.end_date = String(endDate).slice(0, 10);
-    payload.end_time = String(endDate).slice(0, 10);
-    payload.date_end = String(endDate).slice(0, 10);
-  }
   return logged('get_attlog', cloud_id, payload.trans_id, payload, () => callApi('/get_attlog', payload));
 }
 
@@ -372,6 +394,56 @@ async function importAttlogs({ cloudId, startDate, endDate, deviceId = null }) {
   };
 }
 
+function extractPinArr(payload) {
+  const root = payload && typeof payload === 'object' ? payload : {};
+  const data = root.data && typeof root.data === 'object' ? root.data : {};
+  const candidates = [
+    data.pin_arr,
+    data.pin,
+    data.pins,
+    data.users,
+    data.data,
+    root.pin_arr,
+    root.pin,
+    root.pins,
+  ];
+  for (const c of candidates) {
+    if (Array.isArray(c)) return c.map((x) => String(x || '').trim()).filter(Boolean);
+  }
+  return [];
+}
+
+async function findGetUserIdListWebhook({ cloudId, transId = null }) {
+  let rows = [];
+  try {
+    rows = await db.queryAll(
+      `SELECT event_type, trans_id, payload_json
+         FROM fingerspot_cloud_webhooks
+        WHERE cloud_id = ?
+        ORDER BY id DESC
+        LIMIT 50`,
+      [String(cloudId)]
+    );
+  } catch (err) {
+    if (err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146)) return [];
+    throw err;
+  }
+
+  const matchingTransId = [];
+  const otherGetUserIdList = [];
+  for (const row of rows) {
+    let payload = null;
+    try { payload = JSON.parse(row.payload_json || '{}'); } catch { payload = {}; }
+    const eventType = row.event_type || payload.type || null;
+    if (eventType !== 'get_userid_list') continue;
+    const pins = extractPinArr(payload);
+    if (!pins.length) continue;
+    if (transId && (row.trans_id === transId || payload.trans_id === transId)) matchingTransId.push(pins);
+    else otherGetUserIdList.push(pins);
+  }
+  return (matchingTransId[0] || otherGetUserIdList[0] || []);
+}
+
 async function listCloudUsersWithLocalStatus({ cloudId }) {
   const cloud_id = String(cloudId || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
@@ -383,7 +455,9 @@ async function listCloudUsersWithLocalStatus({ cloudId }) {
   const candidates = [
     data && data.data,
     data && data.data && data.data.pin,
+    data && data.data && data.data.pin_arr,
     data && data.pin,
+    data && data.pin_arr,
     data && data.pins,
     data && data.users,
     data,
@@ -399,11 +473,17 @@ async function listCloudUsersWithLocalStatus({ cloudId }) {
   }
   pins = [...new Set(pins)];
 
+  // Fingerspot mengirim hasil get_all_pin lewat webhook type get_userid_list.
+  if (!pins.length) {
+    const transId = (data && data.trans_id) || null;
+    pins = [...new Set(await findGetUserIdListWebhook({ cloudId: cloud_id, transId }))];
+  }
+
   let employees = [];
   if (pins.length) {
     const placeholders = pins.map(() => '?').join(',');
     employees = await db.queryAll(
-      `SELECT id, employee_code, name, device_user_id
+      `SELECT id, employee_code, name, device_user_id, status
          FROM employees WHERE device_user_id IN (${placeholders})
          ORDER BY name ASC`,
       pins
