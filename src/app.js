@@ -170,7 +170,14 @@ function createApp() {
     ? config.server.publicDir
     : path.join(config.root, config.server.publicDir);
 
-  app.use(express.static(publicDir, { extensions: ['html'], maxAge: config.isProduction ? '1h' : 0 }));
+  app.use(express.static(publicDir, {
+    extensions: ['html'],
+    maxAge: config.isProduction ? '1h' : 0,
+    setHeaders(res, filePath) {
+      // HTML selalu revalidate; script memakai query version untuk bypass cache CDN lama.
+      if (String(filePath).endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+    },
+  }));
 
   // Fallback: ruta non-API dilayani index.html (untuk SPA sederhana).
   app.get(/^\/(?!api|health|iclock).*/, (req, res, next) => {
