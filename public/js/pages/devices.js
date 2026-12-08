@@ -14,6 +14,7 @@
   var devices = [];
   var protocols = null;
   var syncStatus = null;
+  var cloudCfg = null;
   var syncPollTimer = null;
 
   function stopSyncPoll() {
@@ -25,23 +26,46 @@
     root.innerHTML =
       '<div id="devAlert"></div>' +
       '<div class="card"><div class="card-body" id="schedBar">' + App.loading('Memuat status auto-sync...') + '</div></div>' +
+
       '<div class="card">' +
         '<div class="card-header">' +
-          '<div><h2 class="card-title">Mesin Fingerprint Terdaftar</h2>' +
-          '<p class="card-subtitle" id="devSub">Memuat...</p></div>' +
+          '<div><h2 class="card-title">Perangkat Lokal (Mesin Fingerprint)</h2>' +
+          '<p class="card-subtitle" id="devSubLocal">Memuat...</p></div>' +
           '<div class="btn-group">' +
-            (App.can('devices:write') ? '<button class="btn primary" id="devAdd">+ Tambah Perangkat</button>' : '') +
-            '<button class="btn" id="devSyncAll">Sinkron Semua</button>' +
+            (App.can('devices:write') ? '<button class="btn primary" id="devAddLocal">+ Tambah Perangkat Lokal</button>' : '') +
+            '<button class="btn" id="devSyncAll">Sinkron Semua Lokal</button>' +
             '<button class="btn" id="devScan">Pindai Jaringan</button>' +
             '<button class="btn" id="devReload">&#8635; Muat Ulang</button>' +
           '</div>' +
         '</div>' +
-        '<div class="card-body tight" id="devTable">' + App.loading('Memuat perangkat...') + '</div>' +
+        '<div class="card-body tight" id="devTableLocal">' + App.loading('Memuat perangkat lokal...') + '</div>' +
       '</div>' +
+
       '<div class="card">' +
         '<div class="card-header">' +
-          '<div><h2 class="card-title">Riwayat Sinkronisasi</h2>' +
-          '<p class="card-subtitle">20 proses terakhir</p></div>' +
+          '<div><h2 class="card-title">Perangkat Fingerspot Cloud</h2>' +
+          '<p class="card-subtitle" id="devSubCloud">Memuat...</p></div>' +
+          '<div class="btn-group">' +
+            (App.can('devices:sync') ? '<button class="btn primary" id="devCloudFetch">Ambil / Simpan Data Cloud</button>' : '') +
+            (App.can('devices:write') ? '<button class="btn" id="devAddCloud">+ Tambah Manual Cloud</button>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="card-body tight" id="devTableCloud">' + App.loading('Memuat perangkat cloud...') + '</div>' +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<div><h2 class="card-title">Riwayat Fingerspot Cloud</h2>' +
+          '<p class="card-subtitle">Log perintah API cloud & webhook callback</p></div>' +
+          '<div class="btn-group"><button class="btn sm" id="cloudHistReload">&#8635; Muat Ulang</button></div>' +
+        '</div>' +
+        '<div class="card-body tight" id="cloudHistory">' + App.loading('Memuat riwayat cloud...') + '</div>' +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-header">' +
+          '<div><h2 class="card-title">Riwayat Sinkronisasi Lokal</h2>' +
+          '<p class="card-subtitle">20 proses terakhir (perangkat lokal)</p></div>' +
         '</div>' +
         '<div class="card-body tight" id="devHistory">' + App.loading('Memuat riwayat...') + '</div>' +
       '</div>';
@@ -49,36 +73,56 @@
     document.getElementById('devReload').addEventListener('click', loadAll);
     document.getElementById('devSyncAll').addEventListener('click', doSyncAll);
     document.getElementById('devScan').addEventListener('click', openScan);
+    var cloudBtn = document.getElementById('devCloudFetch');
+    if (cloudBtn) cloudBtn.addEventListener('click', openCloudFetchModal);
+    var cloudHistReload = document.getElementById('cloudHistReload');
+    if (cloudHistReload) cloudHistReload.addEventListener('click', loadCloudHistory);
     paintSchedBar();
 
-    var add = document.getElementById('devAdd');
-    if (add) add.addEventListener('click', function () { openForm(null); });
+    var addLocal = document.getElementById('devAddLocal');
+    if (addLocal) addLocal.addEventListener('click', function () { openForm(null, 'local'); });
+    var addCloud = document.getElementById('devAddCloud');
+    if (addCloud) addCloud.addEventListener('click', function () { openForm(null, 'cloud'); });
 
-    var box = document.getElementById('devTable');
-    box.addEventListener('click', function (ev) {
-      var btn = ev.target.closest('button[data-act]');
-      if (!btn) return;
-      var id = Number(btn.getAttribute('data-id'));
-      var act = btn.getAttribute('data-act');
-      var device = devices.find(function (d) { return d.id === id; });
-      if (!device) return;
+    function bindTableClicks(boxId) {
+      var box = document.getElementById(boxId);
+      if (!box) return;
+      box.addEventListener('click', function (ev) {
+        var btn = ev.target.closest('button[data-act]');
+        if (!btn) return;
+        var id = Number(btn.getAttribute('data-id'));
+        var act = btn.getAttribute('data-act');
+        var device = devices.find(function (d) { return d.id === id; });
+        if (!device) return;
 
-      if (act === 'test') doTest(device, btn);
-      else if (act === 'sync') doSync(device, btn);
-      else if (act === 'users') openUsers(device);
-      else if (act === 'edit') openForm(device);
-      else if (act === 'history') openHistory(device);
-      else if (act === 'delete') doDelete(device);
-      else if (act === 'clear') doClearLogs(device);
-    });
+        if (act === 'test') doTest(device, btn);
+        else if (act === 'sync') doSync(device, btn);
+        else if (act === 'users') {
+          if (device.protocol === 'fingerspot-cloud') openCloudFetchModal(device.serial_number || '');
+          else openUsers(device);
+        }
+        else if (act === 'cloud') openCloudFetchModal(device.serial_number || '');
+        else if (act === 'cloud-send') openCloudSetUser(device);
+        else if (act === 'cloud-reg') openCloudRegOnline(device);
+        else if (act === 'cloud-deluser') openCloudDeleteUser(device);
+        else if (act === 'edit') openForm(device, device.protocol === 'fingerspot-cloud' ? 'cloud' : 'local');
+        else if (act === 'history') openHistory(device);
+        else if (act === 'delete') doDelete(device);
+        else if (act === 'clear') doClearLogs(device);
+      });
+    }
+    bindTableClicks('devTableLocal');
+    bindTableClicks('devTableCloud');
 
     loadAll();
   };
 
   function loadAll() {
-    if (!document.getElementById('devTable')) { stopSyncPoll(); return; }
-    var sub = document.getElementById('devSub');
-    if (sub) sub.textContent = 'Memuat...';
+    if (!document.getElementById('devTableLocal')) { stopSyncPoll(); return; }
+    var subL = document.getElementById('devSubLocal');
+    var subC = document.getElementById('devSubCloud');
+    if (subL) subL.textContent = 'Memuat...';
+    if (subC) subC.textContent = 'Memuat...';
 
     api.get('/devices/protocols')
       .then(function (res) { protocols = res.data; })
@@ -86,9 +130,16 @@
 
     api.get('/devices')
       .then(function (res) {
-        if (!document.getElementById('devTable')) return null;
+        if (!document.getElementById('devTableLocal')) return null;
         devices = res.data || [];
+        return api.get('/fingerspot-cloud/config').then(function (cfgRes) {
+          cloudCfg = (cfgRes && cfgRes.data) || null;
+        }).catch(function () { cloudCfg = null; });
+      })
+      .then(function () {
+        if (!document.getElementById('devTableLocal')) return null;
         paint();
+        loadCloudHistory();
         return api.get('/devices/history', { limit: 20 });
       })
       .then(function (res) {
@@ -97,10 +148,10 @@
         resumeSyncPoll();
       })
       .catch(function (err) {
-        var box = document.getElementById('devTable');
-        if (!box) return;
-        box.innerHTML =
-          '<div class="empty-state"><div class="big">&#9888;</div><div>' + esc(err.message) + '</div></div>';
+        var box = document.getElementById('devTableLocal');
+        if (box) box.innerHTML = '<div class="empty-state"><div class="big">&#9888;</div><div>' + esc(err.message) + '</div></div>';
+        var box2 = document.getElementById('devTableCloud');
+        if (box2) box2.innerHTML = '<div class="empty-state"><div class="big">&#9888;</div><div>' + esc(err.message) + '</div></div>';
       });
   }
 
@@ -151,11 +202,19 @@
   }
 
   function paint() {
-    var box = document.getElementById('devTable');
-    var sub = document.getElementById('devSub');
+    var boxLocal = document.getElementById('devTableLocal');
+    var boxCloud = document.getElementById('devTableCloud');
+    var subLocal = document.getElementById('devSubLocal');
+    var subCloud = document.getElementById('devSubCloud');
+    if (!boxLocal || !boxCloud) return;
 
-    var active = devices.filter(function (d) { return Number(d.is_active) === 1; }).length;
-    sub.textContent = devices.length + ' perangkat terdaftar, ' + active + ' aktif';
+    var localDevices = (devices || []).filter(function (d) { return d.protocol !== 'fingerspot-cloud'; });
+    var cloudDevices = (devices || []).filter(function (d) { return d.protocol === 'fingerspot-cloud'; });
+
+    var localActive = localDevices.filter(function (d) { return Number(d.is_active) === 1; }).length;
+    var cloudActive = cloudDevices.filter(function (d) { return Number(d.is_active) === 1; }).length;
+    if (subLocal) subLocal.textContent = localDevices.length + ' perangkat lokal, ' + localActive + ' aktif';
+    if (subCloud) subCloud.textContent = cloudDevices.length + ' perangkat cloud terdaftar, ' + cloudActive + ' aktif';
 
     if (protocols && protocols.push) {
       var alert = document.getElementById('devAlert');
@@ -163,7 +222,14 @@
       if (protocols.fkweb) alert.innerHTML += fkwebHint(protocols.fkweb);
     }
 
-    var columns = [
+    var cloudBtn = document.getElementById('devCloudFetch');
+    if (cloudBtn) {
+      var cloudOn = !!(cloudCfg && cloudCfg.enabled);
+      cloudBtn.title = cloudOn ? 'Ambil data dari Fingerspot Cloud API' : 'Fingerspot Cloud belum diaktifkan di Pengaturan';
+      cloudBtn.style.opacity = cloudOn ? '1' : '0.7';
+    }
+
+    var localColumns = [
       { key: 'name', label: 'Nama', render: function (r) {
         return '<div style="font-weight:500">' + esc(r.name) + '</div>' +
           '<div class="small faint mono">' + esc(r.ip_address || '-') + ':' + esc(r.port) + '</div>';
@@ -173,9 +239,7 @@
       } },
       { key: 'location', label: 'Lokasi', render: function (r) { return esc(r.location || '-'); } },
       { key: 'is_active', label: 'Status', render: function (r) {
-        return Number(r.is_active) === 1
-          ? '<span class="badge success">Aktif</span>'
-          : '<span class="badge idle">Nonaktif</span>';
+        return Number(r.is_active) === 1 ? '<span class="badge success">Aktif</span>' : '<span class="badge idle">Nonaktif</span>';
       } },
       { key: 'last_sync_at', label: 'Sync Terakhir', render: function (r) {
         if (!r.last_sync_at) return '<span class="faint">belum pernah</span>';
@@ -193,7 +257,7 @@
         var v = r.last_log_count;
         return v === null || v === undefined ? '<span class="faint">-</span>' : App.formatNumber(v);
       } },
-      { key: 'aksi', label: 'Aksi', width: '260px', render: function (r) {
+      { key: 'aksi', label: 'Aksi', width: '280px', render: function (r) {
         return '<div class="btn-group">' +
           (App.can('devices:sync') ? '<button class="btn sm" data-act="test" data-id="' + r.id + '">Uji</button>' : '') +
           (App.can('devices:sync') ? '<button class="btn sm primary" data-act="sync" data-id="' + r.id + '">Sync</button>' : '') +
@@ -205,14 +269,14 @@
       } },
     ];
 
-    box.innerHTML = App.table(columns, devices, {
-      empty: 'Belum ada mesin fingerprint terdaftar. Tambahkan perangkat atau pindai jaringan terlebih dahulu.',
+    boxLocal.innerHTML = App.table(localColumns, localDevices, {
+      empty: 'Belum ada perangkat lokal terdaftar. Tambahkan perangkat atau pindai jaringan terlebih dahulu.',
       emptyIcon: '&#128421;',
     });
 
-    // Tombol hapus log mesin ditampilkan terpisah agar tidak mudah diklik.
-    box.querySelectorAll('tr').forEach(function (tr, i) {
-      var device = devices[i];
+    // Tombol hapus log mesin (hanya lokal/non-csv).
+    boxLocal.querySelectorAll('tr').forEach(function (tr, i) {
+      var device = localDevices[i];
       if (!device || device.protocol === 'csv') return;
       if (!App.can('devices:write')) return;
       var cell = tr.querySelector('td:last-child .btn-group');
@@ -224,6 +288,46 @@
       extra.textContent = 'Hapus Log Mesin';
       extra.title = 'Menghapus semua log di dalam mesin (berbahaya)';
       cell.appendChild(extra);
+    });
+
+    var cloudColumns = [
+      { key: 'name', label: 'Nama', render: function (r) {
+        return '<div style="font-weight:500">' + esc(r.name) + '</div>' +
+          '<div class="small faint mono">Cloud ID: ' + esc(r.serial_number || '-') + '</div>';
+      } },
+      { key: 'protocol', label: 'Tipe', render: function (r) {
+        return '<span class="badge info">' + esc(protocolLabel(r.protocol)) + '</span>';
+      } },
+      { key: 'location', label: 'Lokasi', render: function (r) { return esc(r.location || '-'); } },
+      { key: 'is_active', label: 'Status', render: function (r) {
+        return Number(r.is_active) === 1 ? '<span class="badge success">Aktif</span>' : '<span class="badge idle">Nonaktif</span>';
+      } },
+      { key: 'last_sync_message', label: 'Info', render: function (r) {
+        return r.last_sync_message ? '<span class="small muted">' + esc(String(r.last_sync_message).slice(0, 80)) + '</span>' : '<span class="small faint">Gunakan tombol Ambil Data Cloud / User untuk operasi API</span>';
+      } },
+      { key: 'aksi', label: 'Aksi', width: '420px', render: function (r) {
+        return '<div class="btn-group">' +
+          (App.can('devices:sync') ? '<button class="btn sm" data-act="test" data-id="' + r.id + '">Tes Config</button>' : '') +
+          (App.can('devices:sync') ? '<button class="btn sm" data-act="cloud" data-id="' + r.id + '">Ambil Data</button>' : '') +
+          (App.can('devices:sync') ? '<button class="btn sm primary" data-act="cloud-send" data-id="' + r.id + '">Kirim Karyawan</button>' : '') +
+          (App.can('devices:sync') ? '<button class="btn sm" data-act="cloud-reg" data-id="' + r.id + '">Reg Online</button>' : '') +
+          (App.can('devices:sync') ? '<button class="btn sm danger" data-act="cloud-deluser" data-id="' + r.id + '">Hapus User Cloud</button>' : '') +
+          (App.can('devices:write') ? '<button class="btn sm" data-act="edit" data-id="' + r.id + '">Ubah</button>' : '') +
+          (App.can('devices:write') ? '<button class="btn sm danger" data-act="delete" data-id="' + r.id + '">Hapus Perangkat</button>' : '') +
+        '</div>';
+      } },
+    ];
+
+    var cloudEmpty = 'Belum ada perangkat cloud terdaftar.';
+    if (cloudCfg && cloudCfg.enabled) {
+      cloudEmpty = 'Belum ada perangkat cloud terdaftar. Klik "Ambil / Simpan Data Cloud" lalu simpan Cloud ID ke database.';
+    } else {
+      cloudEmpty = 'Fingerspot Cloud belum diaktifkan. Aktifkan di Pengaturan > Fingerspot Cloud untuk memakai fitur cloud.';
+    }
+
+    boxCloud.innerHTML = App.table(cloudColumns, cloudDevices, {
+      empty: cloudEmpty,
+      emptyIcon: '&#9729;',
     });
   }
 
@@ -259,11 +363,57 @@
     box.innerHTML = App.table(columns, rows, { empty: 'Belum ada riwayat sinkronisasi.', emptyIcon: '&#128340;' });
   }
 
+  function loadCloudHistory() {
+    var box = document.getElementById('cloudHistory');
+    if (!box) return;
+    box.innerHTML = App.loading('Memuat riwayat Fingerspot Cloud...');
+    api.get('/fingerspot-cloud/history', { limit: 30 }).then(function (res) {
+      var data = (res && res.data) || {};
+      paintCloudHistory(data.commands || [], data.webhooks || []);
+    }).catch(function (err) {
+      box.innerHTML = '<div class="callout danger">Gagal memuat riwayat cloud: ' + esc(err.message) + '</div>';
+    });
+  }
+
+  function paintCloudHistory(commands, webhooks) {
+    var box = document.getElementById('cloudHistory');
+    if (!box) return;
+
+    var cmdCols = [
+      { key: 'created_at', label: 'Waktu', render: function (r) { return '<div class="nowrap small">' + esc(App.fmtDateTime(r.created_at)) + '</div>'; } },
+      { key: 'cloud_id', label: 'Cloud ID', render: function (r) { return '<span class="mono small">' + esc(r.cloud_id || '-') + '</span>'; } },
+      { key: 'action', label: 'Aksi', render: function (r) { return '<span class="badge info">' + esc(r.action || '-') + '</span>'; } },
+      { key: 'ok', label: 'Status', render: function (r) { return Number(r.ok) === 1 ? '<span class="badge success">OK</span>' : '<span class="badge failed">Gagal</span>'; } },
+      { key: 'status_code', label: 'HTTP', align: 'right', render: function (r) { return r.status_code == null ? '<span class="faint">-</span>' : esc(String(r.status_code)); } },
+      { key: 'trans_id', label: 'Trans ID', render: function (r) { return '<span class="mono small">' + esc(r.trans_id || '-') + '</span>'; } },
+      { key: 'message', label: 'Pesan', render: function (r) { return r.message ? '<span class="small muted">' + esc(String(r.message).slice(0, 80)) + '</span>' : '<span class="faint">-</span>'; } },
+    ];
+
+    var whCols = [
+      { key: 'received_at', label: 'Waktu', render: function (r) { return '<div class="nowrap small">' + esc(App.fmtDateTime(r.received_at)) + '</div>'; } },
+      { key: 'cloud_id', label: 'Cloud ID', render: function (r) { return '<span class="mono small">' + esc(r.cloud_id || '-') + '</span>'; } },
+      { key: 'event_type', label: 'Event', render: function (r) { return '<span class="badge info">' + esc(r.event_type || '-') + '</span>'; } },
+      { key: 'trans_id', label: 'Trans ID', render: function (r) { return '<span class="mono small">' + esc(r.trans_id || '-') + '</span>'; } },
+      { key: 'payload_json', label: 'Payload', render: function (r) {
+        var txt = String(r.payload_json || '');
+        return txt ? '<span class="small muted" title="' + escAttr(txt) + '">' + esc(txt.slice(0, 100)) + (txt.length > 100 ? '...' : '') + '</span>' : '<span class="faint">-</span>';
+      } },
+    ];
+
+    box.innerHTML =
+      '<h4 style="margin:0 0 8px">Perintah API (Request dari Aplikasi)</h4>' +
+      App.table(cmdCols, commands, { empty: 'Belum ada riwayat perintah cloud.', emptyIcon: '&#9729;' }) +
+      '<div class="divider" style="margin:14px 0"></div>' +
+      '<h4 style="margin:0 0 8px">Webhook Callback (Respon/Event dari Fingerspot)</h4>' +
+      App.table(whCols, webhooks, { empty: 'Belum ada webhook callback tersimpan.', emptyIcon: '&#128225;' });
+  }
+
   function protocolLabel(key) {
     var map = {
       'zkteco-tcp': 'ZKTeco TCP (4370)',
       'push-http': 'PUSH HTTP (ADMS)',
       'fkweb-http': 'Fingerspot FkWeb (Internet)',
+      'fingerspot-cloud': 'Fingerspot Cloud (Developer API)',
       'csv': 'Impor File',
     };
     return map[key] || key;
@@ -388,28 +538,40 @@
 
   // ---------------------------------------------------------------- Form
 
-  function openForm(device) {
+  function openForm(device, mode) {
     var isEdit = Boolean(device);
     var list = (protocols && protocols.protocols) || [];
     var models = deviceModels();
-    var currentProto = isEdit ? device.protocol : 'zkteco-tcp';
+    var isCloudMode = mode === 'cloud' || (device && device.protocol === 'fingerspot-cloud');
+    var currentProto = isEdit ? device.protocol : (isCloudMode ? 'fingerspot-cloud' : 'zkteco-tcp');
 
-    var protoOptions = list.map(function (p) {
-      return { key: p.protocol, label: p.label, hint: p.description };
-    });
+    var protoOptions = list
+      .filter(function (p) {
+        if (isEdit) return true; // saat edit, izinkan lihat protokol saat ini (termasuk migrasi record lama)
+        return isCloudMode ? p.protocol === 'fingerspot-cloud' : p.protocol !== 'fingerspot-cloud';
+      })
+      .map(function (p) {
+        return { key: p.protocol, label: p.label, hint: p.description };
+      });
+    if (!protoOptions.length && isCloudMode) {
+      protoOptions = [{ key: 'fingerspot-cloud', label: 'Fingerspot Cloud (Developer API)', hint: 'Perangkat cloud Fingerspot (API).' }];
+    }
     var selected = null;
     for (var si = 0; si < protoOptions.length; si += 1) {
       if (protoOptions[si].key === currentProto) selected = protoOptions[si];
     }
     if (!selected) selected = protoOptions[0] || { key: currentProto, label: currentProto, hint: '' };
-    var defaultPorts = { 'zkteco-tcp': 4370, 'push-http': 3001, 'fkweb-http': 8013, 'csv': 0 };
+    var defaultPorts = { 'zkteco-tcp': 4370, 'push-http': 3001, 'fkweb-http': 8013, 'fingerspot-cloud': 0, 'csv': 0 };
     if (protocols && protocols.fkweb && protocols.fkweb.port) defaultPorts['fkweb-http'] = protocols.fkweb.port;
     if (protocols && protocols.push && protocols.push.port) defaultPorts['push-http'] = protocols.push.port;
 
     App.modal({
-      title: isEdit ? 'Ubah Perangkat: ' + device.name : 'Tambah Perangkat Fingerprint',
+      title: isEdit
+        ? 'Ubah Perangkat: ' + device.name
+        : (isCloudMode ? 'Tambah Perangkat Fingerspot Cloud' : 'Tambah Perangkat Fingerprint Lokal'),
       size: 'wide',
       bodyHtml:
+        (isCloudMode ? '' :
         '<div class="field">' +
           '<label>Model Mesin</label>' +
           '<select id="dModel">' +
@@ -419,7 +581,7 @@
           '</select>' +
           '<span class="help" id="dModelHint"></span>' +
         '</div>' +
-        '<div id="dModelSetup"></div>' +
+        '<div id="dModelSetup"></div>') +
         '<div class="form-grid">' +
           '<div class="field">' +
             '<label>Nama Perangkat <span class="req">*</span></label>' +
@@ -448,9 +610,9 @@
             '<input type="text" id="dLocation" value="' + esc(isEdit ? device.location || '' : '') + '" placeholder="mis. Lantai 1, dekat pintu depan">' +
           '</div>' +
           '<div class="field">' +
-            '<label>Serial Number (opsional)</label>' +
-            '<input type="text" id="dSerial" value="' + esc(isEdit ? device.serial_number || '' : '') + '" placeholder="SN / Cloud ID (opsional)">' +
-            '<span class="help">Untuk PUSH / FkWeb, terisi otomatis dari SN / Cloud ID mesin.</span>' +
+            '<label>' + (isCloudMode ? 'Cloud ID / Serial Number <span class="req">*</span>' : 'Serial Number (opsional)') + '</label>' +
+            '<input type="text" id="dSerial" value="' + esc(isEdit ? device.serial_number || '' : '') + '" placeholder="' + (isCloudMode ? 'contoh: C26030513500523' : 'SN / Cloud ID (opsional)') + '">' +
+            '<span class="help">' + (isCloudMode ? 'Wajib untuk perangkat Fingerspot Cloud (dipakai untuk API cloud).' : 'Untuk PUSH / FkWeb, terisi otomatis dari SN / Cloud ID mesin.') + '</span>' +
           '</div>' +
         '</div>' +
 
@@ -471,9 +633,11 @@
             '<span class="help">Jeda minimum antar penarikan otomatis untuk perangkat ini.</span>' +
           '</div>' +
         '</div>' +
-        '<div class="callout warning mt"><strong>Catatan mode PUSH</strong>' +
-        'Untuk mode PUSH HTTP, perangkat tidak perlu diisi IP mesin. Mesin akan mengirim log ke server. ' +
-        'Isi IP mesin hanya bila ingin tetap bisa melakukan sinkronisasi manual / fallback TCP.</div>',
+        '<div class="callout ' + (isCloudMode ? 'info' : 'warning') + ' mt" id="dProtoNote">' +
+          (isCloudMode
+            ? '<strong>Perangkat Fingerspot Cloud</strong>Record ini untuk manajemen/API Cloud (ambil data, set user, hapus user, dsb). Sync log absensi otomatis tidak memakai tipe ini.'
+            : '<strong>Catatan mode PUSH</strong>Untuk mode PUSH HTTP, perangkat tidak perlu diisi IP mesin. Mesin akan mengirim log ke server. Isi IP mesin hanya bila ingin tetap bisa melakukan sinkronisasi manual / fallback TCP.') +
+        '</div>',
 
       actions: [
         { label: 'Batal' },
@@ -488,6 +652,7 @@
 
             if (!name) { App.toast('Nama perangkat wajib diisi.', 'error'); return false; }
             if (proto === 'zkteco-tcp' && !host) { App.toast('Alamat IP / host wajib diisi.', 'error'); return false; }
+            if (proto === 'fingerspot-cloud' && !el.querySelector('#dSerial').value.trim()) { App.toast('Cloud ID / Serial Number wajib diisi untuk perangkat cloud.', 'error'); return false; }
             if (port < 0 || port > 65535) { App.toast('Port tidak valid.', 'error'); return false; }
 
             var serialVal = el.querySelector('#dSerial').value.trim();
@@ -521,6 +686,37 @@
       ],
 
       onMount: function (el) {
+        function applyProtocolUI(proto) {
+          var p = null;
+          for (var i = 0; i < protoOptions.length; i += 1) {
+            if (protoOptions[i].key === proto) p = protoOptions[i];
+          }
+          if (!p) p = { key: proto, label: proto, hint: '' };
+          el.querySelector('#dProtoHint').textContent = p.hint || '';
+          var portInput = el.querySelector('#dPort');
+          if (portInput && defaultPorts[proto] !== undefined) portInput.value = String(defaultPorts[proto]);
+          var isCloud = proto === 'fingerspot-cloud';
+          var hostField = el.querySelector('#dHost') ? el.querySelector('#dHost').closest('.field') : null;
+          var portField = el.querySelector('#dPort') ? el.querySelector('#dPort').closest('.field') : null;
+          var autoField = el.querySelector('#dAuto') ? el.querySelector('#dAuto').closest('.field') : null;
+          var intervalField = el.querySelector('#dInterval') ? el.querySelector('#dInterval').closest('.field') : null;
+          var note = el.querySelector('#dProtoNote');
+          if (hostField) hostField.style.display = isCloud ? 'none' : '';
+          if (portField) portField.style.display = isCloud ? 'none' : '';
+          if (autoField) autoField.style.display = isCloud ? 'none' : '';
+          if (intervalField) intervalField.style.display = isCloud ? 'none' : '';
+          if (note) {
+            note.innerHTML = isCloud
+              ? '<strong>Perangkat Fingerspot Cloud</strong>Record ini untuk manajemen/API Cloud (ambil data, set user, dsb). Sync log absensi otomatis tidak memakai tipe ini; gunakan perangkat lokal TCP/PUSH/FkWeb untuk tarik log.'
+              : '<strong>Catatan mode PUSH</strong>Untuk mode PUSH HTTP, perangkat tidak perlu diisi IP mesin. Mesin akan mengirim log ke server. Isi IP mesin hanya bila ingin tetap bisa melakukan sinkronisasi manual / fallback TCP.';
+            note.className = 'callout ' + (isCloud ? 'info mt' : 'warning mt');
+          }
+          if (isCloud) {
+            var auto = el.querySelector('#dAuto'); if (auto) auto.checked = false;
+            var loc = el.querySelector('#dLocation'); if (loc && !loc.value.trim()) loc.value = 'Fingerspot Cloud';
+          }
+        }
+
         var protoSelect = el.querySelector('#dProto');
         protoSelect.addEventListener('change', function () {
           var p = null;
@@ -529,10 +725,11 @@
           }
           el.querySelector('#dProtoHint').textContent = p ? (p.hint || '') : '';
           if (defaultPorts[this.value] !== undefined) el.querySelector('#dPort').value = defaultPorts[this.value];
+          applyProtocolUI(this.value);
         });
 
         var modelSelect = el.querySelector('#dModel');
-        modelSelect.addEventListener('change', function () {
+        if (modelSelect) modelSelect.addEventListener('change', function () {
           var m = null;
           for (var i = 0; i < models.length; i += 1) {
             if (models[i].id === this.value) m = models[i];
@@ -545,15 +742,19 @@
           el.querySelector('#dModelHint').textContent = m.notes || '';
           paintModelSetup(el, m);
           if (!el.querySelector('#dName').value.trim()) el.querySelector('#dName').value = m.brand + ' ' + m.model;
+          if (typeof applyProtocolUI === 'function') applyProtocolUI(m.protocol);
         });
-        var initial = null;
-        for (var mi = 0; mi < models.length; mi += 1) {
-          if (models[mi].id === modelSelect.value) initial = models[mi];
+        if (modelSelect) {
+          var initial = null;
+          for (var mi = 0; mi < models.length; mi += 1) {
+            if (models[mi].id === modelSelect.value) initial = models[mi];
+          }
+          if (initial) {
+            el.querySelector('#dModelHint').textContent = initial.notes || '';
+            paintModelSetup(el, initial);
+          }
         }
-        if (initial) {
-          el.querySelector('#dModelHint').textContent = initial.notes || '';
-          paintModelSetup(el, initial);
-        }
+        if (typeof applyProtocolUI === 'function') applyProtocolUI(protoSelect.value);
       },
     });
   }
@@ -665,10 +866,11 @@
   function doSyncAll() {
     if (!App.perm('devices:sync')) return;
 
+    var localCount = (devices || []).filter(function (d) { return d.protocol !== 'fingerspot-cloud' && Number(d.is_active) === 1; }).length;
     App.confirm({
-      title: 'Sinkronisasi semua mesin',
-      heading: 'Tarik log dari ' + devices.length + ' perangkat?',
-      message: 'Semua perangkat aktif akan dibaca. Tunggu proses hingga selesai.',
+      title: 'Sinkronisasi semua mesin lokal',
+      heading: 'Tarik log dari ' + localCount + ' perangkat lokal aktif?',
+      message: 'Perangkat Fingerspot Cloud tidak ikut sinkron log otomatis. Tunggu proses hingga selesai.',
       confirmLabel: 'Mulai Sinkronisasi',
       onConfirm: function () {
         var btn = document.getElementById('devSyncAll');
@@ -678,7 +880,7 @@
           .then(function (res) {
             App.toast(res.message || 'Sinkronisasi berjalan di background.', 'info');
             pollSyncDone(function () {
-              if (btn) { btn.disabled = false; btn.textContent = 'Sinkron Semua'; }
+              if (btn) { btn.disabled = false; btn.textContent = 'Sinkron Semua Lokal'; }
             });
           })
           .catch(function (err) { App.toast(err.message, 'error'); })
@@ -733,13 +935,28 @@
       title: 'Daftar User Mesin: ' + device.name,
       size: 'wide',
       bodyHtml:
-        '<div class="callout small">Untuk FkWeb lokal, pengiriman user ke mesin bersifat <strong>best effort</strong> (tergantung firmware). Enroll sidik jari tetap dilakukan di mesin. Untuk Fingerspot Cloud API, gunakan tombol Cloud (butuh token di Pengaturan).</div>' +
+        '<div class="callout small">Untuk FkWeb lokal, pengiriman user ke mesin bersifat <strong>best effort</strong> (tergantung firmware). Enroll sidik jari tetap dilakukan di mesin. Untuk Fingerspot Cloud API, gunakan tombol Cloud (butuh token di Pengaturan &gt; Fingerspot Cloud).</div>' +
         '<div class="row" style="margin:10px 0;gap:8px;flex-wrap:wrap">' +
           '<button class="btn sm" id="btnPushEmployee">Kirim Karyawan ke Mesin (FkWeb)</button>' +
           '<button class="btn sm" id="btnCloudSetUser">Kirim User via Cloud API</button>' +
           '<button class="btn sm" id="btnCloudRegOnline">Reg Online via Cloud API</button>' +
           '<button class="btn sm" id="btnCloudSetTime">Set Waktu (Cloud)</button>' +
           '<button class="btn sm danger" id="btnCloudRestart">Restart Mesin (Cloud)</button>' +
+        '</div>' +
+        '<div id="cloudFetchBox" class="callout" style="margin:10px 0;display:none">' +
+          '<div style="font-weight:600;margin-bottom:6px">Ambil Data dari Fingerspot Cloud API</div>' +
+          '<div class="small muted" style="margin-bottom:8px">Aktif saat Pengaturan &gt; Fingerspot Cloud diaktifkan. Cloud ID default diambil dari pengaturan (bisa diubah).</div>' +
+          '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:end">' +
+            '<div class="field" style="min-width:220px;flex:1"><label>Cloud ID / Serial Number</label><input id="cloudFetchId" placeholder="Cloud ID / SN"></div>' +
+            '<div class="field" style="min-width:140px;flex:1"><label>PIN (untuk get_userinfo)</label><input id="cloudFetchPin" placeholder="PIN user"></div>' +
+          '</div>' +
+          '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">' +
+            '<button class="btn sm" id="btnCloudGetDevice" type="button">Ambil Info Device</button>' +
+            '<button class="btn sm" id="btnCloudGetAllPin" type="button">Ambil Semua PIN</button>' +
+            '<button class="btn sm" id="btnCloudGetUserInfo" type="button">Ambil User Info (PIN)</button>' +
+            '<button class="btn sm primary" id="btnCloudSaveDeviceLocal" type="button">Simpan ke Perangkat (DB)</button>' +
+          '</div>' +
+          '<div id="cloudFetchResult" class="small mt"></div>' +
         '</div>' +
         '<div id="usersBox">' + App.loading('Membaca daftar user dari mesin...') + '</div>',
       actions: [{ label: 'Tutup' }],
@@ -950,6 +1167,7 @@
           openCloudRestartDevice(device);
         });
 
+        setupCloudFetch(el, device);
         render();
       },
     });
@@ -1222,6 +1440,330 @@
     }
   }
 
+  function openCloudFetchModal(prefillCloudId) {
+    if (prefillCloudId && typeof prefillCloudId !== 'string') prefillCloudId = '';
+    App.modal({
+      title: 'Ambil Data Fingerspot Cloud API',
+      size: 'wide',
+      bodyHtml:
+        '<div class="callout small">Kelola perangkat Fingerspot Cloud (Developer API). Ambil data device/PIN, simpan Cloud ID ke database, dan kirim data karyawan ke cloud (set_userinfo / reg_online).</div>' +
+        '<div id="cloudPageFetchBox" style="margin-top:10px">' +
+          '<div class="form-grid">' +
+            '<div class="field"><label>Cloud ID / Serial Number</label><input id="cloudPageFetchId" placeholder="Cloud ID / SN"></div>' +
+            '<div class="field"><label>PIN (untuk get_userinfo)</label><input id="cloudPageFetchPin" placeholder="PIN user"></div>' +
+          '</div>' +
+          '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">' +
+            '<button class="btn sm" id="btnCloudPageGetDevice" type="button">Ambil Info Device</button>' +
+            '<button class="btn sm" id="btnCloudPageGetAllPin" type="button">Ambil Semua PIN</button>' +
+            '<button class="btn sm" id="btnCloudPageGetUserInfo" type="button">Ambil User Info (PIN)</button>' +
+            '<button class="btn sm primary" id="btnCloudSaveDevice" type="button">Simpan ke Perangkat (DB)</button>' +
+            '<button class="btn sm" id="btnCloudOpenSetUser" type="button">Kirim Data Karyawan (set_userinfo)</button>' +
+            '<button class="btn sm" id="btnCloudOpenRegOnline" type="button">Reg User Online (reg_online)</button>' +
+            '<button class="btn sm" id="btnCloudOpenDeleteUser" type="button">Hapus User Cloud</button>' +
+          '</div>' +
+          '<div id="cloudPageFetchResult" class="small mt"></div>' +
+        '</div>',
+      actions: [{ label: 'Tutup' }],
+      onMount: function (el) {
+        var idInput = el.querySelector('#cloudPageFetchId');
+        var pinInput = el.querySelector('#cloudPageFetchPin');
+        var result = el.querySelector('#cloudPageFetchResult');
+        var lastDeviceInfo = null;
+
+        function showResult(title, res, isError) {
+          if (!result) return;
+          if (isError) {
+            var msg = (res && res.message) ? res.message : String(res || 'Error');
+            result.innerHTML = '<div class="callout danger"><strong>' + esc(title) + '</strong><br>' + esc(msg) + '</div>';
+            return;
+          }
+          var data = (res && res.data !== undefined) ? res.data : res;
+          var pretty = '';
+          try { pretty = JSON.stringify(data, null, 2); } catch (e) { pretty = String(data); }
+          result.innerHTML =
+            '<div class="callout success"><strong>' + esc(title) + '</strong>' +
+            (res && res.message ? '<div class="small" style="margin-top:4px">' + esc(res.message) + '</div>' : '') +
+            '</div>' +
+            '<pre class="small" style="white-space:pre-wrap;max-height:320px;overflow:auto;margin-top:8px;background:#f8fafc;padding:8px;border:1px solid #e5e7eb;border-radius:6px">' + esc(pretty) + '</pre>';
+        }
+        function cloudId() { return String((idInput && idInput.value) || '').trim(); }
+
+        function pickDeviceName(info, fallbackId) {
+          if (!info || typeof info !== 'object') return 'Fingerspot Cloud ' + fallbackId;
+          var cands = [info.device_name, info.name, info.nama, info.sn_name, info.alias, info.deviceName];
+          for (var i = 0; i < cands.length; i++) {
+            var v = String(cands[i] || '').trim();
+            if (v) return v;
+          }
+          return 'Fingerspot Cloud ' + fallbackId;
+        }
+
+        result.innerHTML = App.loading('Memuat konfigurasi Fingerspot Cloud...');
+        api.get('/fingerspot-cloud/config').then(function (res) {
+          var cfg = (res && res.data) || {};
+          if (!cfg.enabled) {
+            result.innerHTML = '<div class="callout warning"><strong>Fingerspot Cloud belum diaktifkan.</strong><br>Aktifkan dulu di menu Pengaturan &gt; Fingerspot Cloud, isi token dan Cloud ID/Serial Number, lalu simpan.</div>';
+            return;
+          }
+          if (idInput && !idInput.value && prefillCloudId) idInput.value = prefillCloudId;
+          if (idInput && !idInput.value && cfg.cloud_id) idInput.value = cfg.cloud_id;
+          result.innerHTML = '<div class="callout">Fingerspot Cloud aktif. Cloud ID default: <code>' + esc(cfg.cloud_id || '-') + '</code>. Klik <strong>Simpan ke Perangkat (DB)</strong> untuk mendaftarkan Cloud ID ini ke daftar perangkat lokal.</div>';
+
+          el.querySelector('#btnCloudPageGetDevice').addEventListener('click', function () {
+            var id = cloudId();
+            if (!id) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+            result.innerHTML = App.loading('Mengambil info device...');
+            api.post('/fingerspot-cloud/get-device', { cloud_id: id }).then(function (r) {
+              lastDeviceInfo = (r && r.data) || null;
+              showResult('Info Device (get_device)', r);
+            }).catch(function (err) { showResult('Gagal ambil info device', err, true); });
+          });
+          el.querySelector('#btnCloudPageGetAllPin').addEventListener('click', function () {
+            var id = cloudId();
+            if (!id) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+            result.innerHTML = App.loading('Mengambil semua PIN...');
+            api.post('/fingerspot-cloud/get-all-pin', { cloud_id: id }).then(function (r) { showResult('Semua PIN (get_all_pin)', r); }).catch(function (err) { showResult('Gagal ambil semua PIN', err, true); });
+          });
+          el.querySelector('#btnCloudPageGetUserInfo').addEventListener('click', function () {
+            var id = cloudId();
+            var pin = String((pinInput && pinInput.value) || '').trim();
+            if (!id) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+            if (!pin) { App.toast('Isi PIN untuk get_userinfo.', 'error'); return; }
+            result.innerHTML = App.loading('Mengambil user info...');
+            api.post('/fingerspot-cloud/get-userinfo', { cloud_id: id, pin: pin }).then(function (r) { showResult('User Info (get_userinfo) PIN ' + pin, r); }).catch(function (err) { showResult('Gagal ambil user info', err, true); });
+          });
+
+          el.querySelector('#btnCloudOpenSetUser').addEventListener('click', function () {
+            openCloudSetUser({ serial_number: cloudId() });
+          });
+          el.querySelector('#btnCloudOpenRegOnline').addEventListener('click', function () {
+            openCloudRegOnline({ serial_number: cloudId() });
+          });
+          el.querySelector('#btnCloudOpenDeleteUser').addEventListener('click', function () {
+            openCloudDeleteUser({ serial_number: cloudId() });
+          });
+
+          el.querySelector('#btnCloudSaveDevice').addEventListener('click', function () {
+            var id = cloudId();
+            if (!id) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+            var btn = el.querySelector('#btnCloudSaveDevice');
+            btn.disabled = true;
+            result.innerHTML = App.loading('Menyimpan perangkat cloud ke database...');
+
+            var payload = {
+              name: pickDeviceName(lastDeviceInfo, id),
+              protocol: 'fingerspot-cloud',
+              location: 'Fingerspot Cloud',
+              serial_number: id,
+              is_active: 1,
+              auto_sync: 0,
+              sync_interval_min: 5
+            };
+
+            // Coba ambil info device dulu bila belum ada, supaya nama perangkat lebih bagus.
+            var prep = lastDeviceInfo ? Promise.resolve(lastDeviceInfo) : api.post('/fingerspot-cloud/get-device', { cloud_id: id }).then(function (r) {
+              lastDeviceInfo = (r && r.data) || null;
+              return lastDeviceInfo;
+            }).catch(function () { return null; });
+
+            prep.then(function (info) {
+              payload.name = pickDeviceName(info || lastDeviceInfo, id);
+              var existing = (devices || []).find(function (d) {
+                return String(d.serial_number || '').trim().toLowerCase() === id.toLowerCase();
+              });
+              if (existing) {
+                // Sudah ada: update agar idempotent (tidak error duplikat).
+                var updatePayload = {
+                  name: payload.name,
+                  serial_number: id,
+                  location: existing.location || payload.location,
+                  is_active: 1
+                };
+                return api.put('/devices/' + existing.id, updatePayload).then(function (res) {
+                  return { _updated: true, _id: existing.id, res: res };
+                });
+              }
+              return api.post('/devices', payload).then(function (res) { return { _updated: false, res: res }; });
+            }).then(function (out) {
+              var wasUpdated = out && out._updated;
+              App.toast((out && out.res && out.res.message) || (wasUpdated ? 'Perangkat cloud diperbarui.' : 'Perangkat cloud berhasil disimpan.'), 'success');
+              showResult(wasUpdated ? 'Perangkat cloud diperbarui' : 'Perangkat cloud disimpan', {
+                message: wasUpdated ? 'Perangkat lokal untuk Cloud ID ' + id + ' sudah ada dan berhasil diperbarui.' : 'Perangkat lokal berhasil dibuat dari Cloud ID ' + id + '.',
+                data: { cloud_id: id, saved: true, updated: !!wasUpdated }
+              });
+              loadAll();
+            }).catch(function (err) {
+              // Fallback: bila nama bentrok, coba dengan suffix Cloud ID.
+              var msg = String((err && err.message) || '');
+              if (msg.toLowerCase().indexOf('nama') !== -1 && msg.toLowerCase().indexOf('sudah') !== -1) {
+                var retryPayload = Object.assign({}, payload, { name: (payload.name || ('Fingerspot Cloud ' + id)) + ' (' + id.slice(-6) + ')' });
+                return api.post('/devices', retryPayload).then(function (res) {
+                  App.toast((res && res.message) || 'Perangkat cloud berhasil disimpan.', 'success');
+                  showResult('Perangkat cloud disimpan', { message: 'Perangkat lokal berhasil dibuat dari Cloud ID ' + id + '.', data: { cloud_id: id, saved: true, renamed: true } });
+                  loadAll();
+                }).catch(function (err2) {
+                  showResult('Gagal menyimpan perangkat cloud', err2, true);
+                  App.toast(err2.message || 'Gagal menyimpan perangkat cloud.', 'error');
+                });
+              }
+              showResult('Gagal menyimpan perangkat cloud', err, true);
+              App.toast(err.message || 'Gagal menyimpan perangkat cloud.', 'error');
+            }).finally(function () { btn.disabled = false; });
+          });
+        }).catch(function (err) {
+          result.innerHTML = '<div class="callout danger">Gagal memuat config Fingerspot Cloud: ' + esc(err.message) + '</div>';
+        });
+      }
+    });
+  }
+
+  function setupCloudFetch(el, device) {
+    var box = el.querySelector('#cloudFetchBox');
+    if (!box) return;
+    var idInput = el.querySelector('#cloudFetchId');
+    var pinInput = el.querySelector('#cloudFetchPin');
+    var result = el.querySelector('#cloudFetchResult');
+    if (idInput) idInput.value = device.serial_number || device.cloud_id || '';
+
+    function showResult(title, res, isError) {
+      if (!result) return;
+      if (isError) {
+        result.innerHTML = '<div class="callout danger"><strong>' + esc(title) + '</strong><br>' + esc(res && res.message ? res.message : String(res)) + '</div>';
+        return;
+      }
+      var data = (res && res.data !== undefined) ? res.data : res;
+      var pretty = '';
+      try { pretty = JSON.stringify(data, null, 2); } catch (e) { pretty = String(data); }
+      result.innerHTML =
+        '<div class="callout success"><strong>' + esc(title) + '</strong>' +
+        (res && res.message ? '<div class="small" style="margin-top:4px">' + esc(res.message) + '</div>' : '') +
+        '</div>' +
+        '<pre class="small" style="white-space:pre-wrap;max-height:280px;overflow:auto;margin-top:8px;background:#f8fafc;padding:8px;border:1px solid #e5e7eb;border-radius:6px">' + esc(pretty) + '</pre>';
+    }
+
+    function getCloudId() {
+      return String((idInput && idInput.value) || '').trim();
+    }
+
+    api.get('/fingerspot-cloud/config')
+      .then(function (res) {
+        var cfg = (res && res.data) || {};
+        if (!cfg.enabled) {
+          box.style.display = 'none';
+          return;
+        }
+        box.style.display = '';
+        if (idInput && !idInput.value && cfg.cloud_id) idInput.value = cfg.cloud_id;
+
+        var btnDevice = el.querySelector('#btnCloudGetDevice');
+        var btnPins = el.querySelector('#btnCloudGetAllPin');
+        var btnUser = el.querySelector('#btnCloudGetUserInfo');
+        var btnSave = el.querySelector('#btnCloudSaveDeviceLocal');
+        var lastDeviceInfo = null;
+
+        function pickDeviceName(info, fallbackId) {
+          if (!info || typeof info !== 'object') return 'Fingerspot Cloud ' + fallbackId;
+          var cands = [info.device_name, info.name, info.nama, info.sn_name, info.alias, info.deviceName];
+          for (var i = 0; i < cands.length; i++) { var v = String(cands[i] || '').trim(); if (v) return v; }
+          return 'Fingerspot Cloud ' + fallbackId;
+        }
+
+        if (btnDevice) btnDevice.addEventListener('click', function () {
+          var cloudId = getCloudId();
+          if (!cloudId) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+          result.innerHTML = App.loading('Mengambil info device dari Fingerspot Cloud...');
+          btnDevice.disabled = true;
+          api.post('/fingerspot-cloud/get-device', { cloud_id: cloudId })
+            .then(function (r) { lastDeviceInfo = (r && r.data) || null; showResult('Info Device (get_device)', r); })
+            .catch(function (err) { showResult('Gagal ambil info device', err, true); })
+            .finally(function () { btnDevice.disabled = false; });
+        });
+
+        if (btnPins) btnPins.addEventListener('click', function () {
+          var cloudId = getCloudId();
+          if (!cloudId) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+          result.innerHTML = App.loading('Mengambil semua PIN dari Fingerspot Cloud...');
+          btnPins.disabled = true;
+          api.post('/fingerspot-cloud/get-all-pin', { cloud_id: cloudId })
+            .then(function (r) { showResult('Semua PIN (get_all_pin)', r); })
+            .catch(function (err) { showResult('Gagal ambil semua PIN', err, true); })
+            .finally(function () { btnPins.disabled = false; });
+        });
+
+        if (btnUser) btnUser.addEventListener('click', function () {
+          var cloudId = getCloudId();
+          var pin = String((pinInput && pinInput.value) || '').trim();
+          if (!cloudId) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+          if (!pin) { App.toast('Isi PIN untuk get_userinfo.', 'error'); return; }
+          result.innerHTML = App.loading('Mengambil user info dari Fingerspot Cloud...');
+          btnUser.disabled = true;
+          api.post('/fingerspot-cloud/get-userinfo', { cloud_id: cloudId, pin: pin })
+            .then(function (r) { showResult('User Info (get_userinfo) PIN ' + pin, r); })
+            .catch(function (err) { showResult('Gagal ambil user info', err, true); })
+            .finally(function () { btnUser.disabled = false; });
+        });
+
+        if (btnSave) btnSave.addEventListener('click', function () {
+          var cloudId = getCloudId();
+          if (!cloudId) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+          btnSave.disabled = true;
+          result.innerHTML = App.loading('Menyimpan perangkat cloud ke database...');
+          var prep = lastDeviceInfo ? Promise.resolve(lastDeviceInfo) : api.post('/fingerspot-cloud/get-device', { cloud_id: cloudId }).then(function (r) {
+            lastDeviceInfo = (r && r.data) || null; return lastDeviceInfo;
+          }).catch(function () { return null; });
+          prep.then(function (info) {
+            var name = pickDeviceName(info || lastDeviceInfo, cloudId);
+            var existing = (devices || []).find(function (d) { return String(d.serial_number || '').trim().toLowerCase() === cloudId.toLowerCase(); });
+            var payload = {
+              name: name,
+              protocol: 'fingerspot-cloud',
+              location: 'Fingerspot Cloud',
+              serial_number: cloudId,
+              is_active: 1,
+              auto_sync: 0,
+              sync_interval_min: 5
+            };
+            if (existing) {
+              return api.put('/devices/' + existing.id, { name: name, serial_number: cloudId, is_active: 1, location: existing.location || payload.location })
+                .then(function (res) { return { _updated: true, res: res }; });
+            }
+            return api.post('/devices', payload).then(function (res) { return { _updated: false, res: res }; });
+          }).then(function (out) {
+            var wasUpdated = out && out._updated;
+            App.toast((out && out.res && out.res.message) || (wasUpdated ? 'Perangkat cloud diperbarui.' : 'Perangkat cloud berhasil disimpan.'), 'success');
+            showResult(wasUpdated ? 'Perangkat cloud diperbarui' : 'Perangkat cloud disimpan', {
+              message: wasUpdated ? 'Perangkat lokal untuk Cloud ID ' + cloudId + ' sudah ada dan berhasil diperbarui.' : 'Perangkat lokal berhasil dibuat dari Cloud ID ' + cloudId + '.',
+              data: { cloud_id: cloudId, saved: true, updated: !!wasUpdated }
+            });
+            loadAll();
+          }).catch(function (err) {
+            var msg = String((err && err.message) || '');
+            if (msg.toLowerCase().indexOf('nama') !== -1 && msg.toLowerCase().indexOf('sudah') !== -1) {
+              return api.post('/devices', {
+                name: pickDeviceName(lastDeviceInfo, cloudId) + ' (' + cloudId.slice(-6) + ')',
+                protocol: 'fingerspot-cloud',
+                location: 'Fingerspot Cloud',
+                serial_number: cloudId,
+                is_active: 1,
+                auto_sync: 0,
+                sync_interval_min: 5
+              }).then(function (res) {
+                App.toast((res && res.message) || 'Perangkat cloud berhasil disimpan.', 'success');
+                showResult('Perangkat cloud disimpan', { message: 'Perangkat lokal berhasil dibuat dari Cloud ID ' + cloudId + ' (nama disesuaikan karena duplikat).', data: { cloud_id: cloudId, saved: true, renamed: true } });
+                loadAll();
+              });
+            }
+            showResult('Gagal menyimpan perangkat cloud', err, true);
+            App.toast(err.message || 'Gagal menyimpan perangkat cloud.', 'error');
+          }).finally(function () { btnSave.disabled = false; });
+        });
+      })
+      .catch(function () {
+        // Jika config tidak bisa dibaca, sembunyikan saja fitur cloud fetch.
+        box.style.display = 'none';
+      });
+  }
+
   function openCloudSetUser(device) {
     App.modal({
       title: 'Kirim User via Fingerspot Cloud API',
@@ -1255,7 +1797,7 @@
     App.modal({
       title: 'Registrasi Biometrik Online (Cloud API)',
       size: 'wide',
-      bodyHtml: cloudEmployeeTableHtml('cro', { cloudId: device.serial_number || '', showType: true }),
+      bodyHtml: cloudEmployeeTableHtml('cro', { cloudId: (device && device.serial_number) || '', showType: true }),
       actions: [
         { label: 'Batal' },
         { label: 'Kirim yang Dipilih', className: 'primary', onClick: function (el) { submitCloudRegOnline(el); return false; } }
@@ -1266,6 +1808,46 @@
         });
       }
     });
+  }
+
+  function openCloudDeleteUser(device) {
+    App.modal({
+      title: 'Hapus User di Fingerspot Cloud',
+      size: 'wide',
+      bodyHtml:
+        '<div class="callout small">Hapus user di mesin cloud berdasarkan PIN. Bisa pilih dari daftar karyawan (PIN bisa diedit) atau isi PIN manual.</div>' +
+        cloudEmployeeTableHtml('cdu', { cloudId: (device && device.serial_number) || '' }) +
+        '<div class="divider"></div>' +
+        '<div class="form-grid"><div class="field"><label>PIN Manual (opsional, satu PIN)</label><input id="cduManualPin" placeholder="Isi jika ingin hapus 1 PIN manual"></div></div>',
+      actions: [
+        { label: 'Batal' },
+        { label: 'Hapus User Terpilih', className: 'danger', onClick: function (el) { submitCloudDeleteUsers(el); return false; } }
+      ],
+      onMount: function (el) {
+        loadCloudEmployeeTable(el, 'cdu', {
+          note: 'Pilih karyawan yang PIN-nya ingin dihapus dari cloud. PIN bisa diedit dulu sebelum dikirim.'
+        });
+      }
+    });
+  }
+
+  async function submitCloudDeleteUsers(el) {
+    var cloudId = String((el.querySelector('#cduCloudId') || {}).value || '').trim();
+    if (!cloudId) { App.toast('Cloud ID / Serial wajib diisi.', 'error'); return false; }
+    var manual = String((el.querySelector('#cduManualPin') || {}).value || '').trim();
+    var items = [];
+    if (manual) {
+      items = [{ pin: manual, name: manual }];
+    } else {
+      items = collectCloudItems(el, 'cdu', false) || [];
+      if (!items.length) return false;
+    }
+    var okConfirm = window.confirm('Kirim perintah hapus ' + items.length + ' user ke Fingerspot Cloud?');
+    if (!okConfirm) return false;
+    await runCloudBatch(el, 'cdu', items, function (it) {
+      return api.post('/fingerspot-cloud/delete-user', { cloud_id: cloudId, pin: it.pin });
+    });
+    return false;
   }
 
   async function submitCloudRegOnline(el) {

@@ -30,7 +30,7 @@ async function getSyncableDevices() {
   return db.queryAll(
     `SELECT id, name, protocol, ip_address, port, auto_sync, sync_interval_min, last_sync_at
        FROM devices
-      WHERE is_active = 1 AND auto_sync = 1
+      WHERE is_active = 1 AND auto_sync = 1 AND protocol <> 'fingerspot-cloud'
       ORDER BY name ASC`
   );
 }

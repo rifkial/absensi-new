@@ -61,17 +61,75 @@ async function callApi(path, payload) {
     }
     return { ok: true, status: res.status, data };
   } catch (err) {
-    if (err.name === 'AbortError') throw new Error('Fingerspot Cloud API timeout (30 detik).');
+    if (err.name === 'AbortError') {
+      const e = new Error('Fingerspot Cloud API timeout (30 detik).');
+      e.status = 408;
+      throw e;
+    }
     throw err;
   } finally {
     clearTimeout(timer);
   }
 }
 
+async function saveCommandLog({ cloudId, action, transId, request, response, ok, statusCode, message }) {
+  try {
+    await db.execute(
+      `INSERT INTO fingerspot_cloud_command_logs
+        (cloud_id, action, trans_id, request_json, response_json, ok, status_code, message, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        String(cloudId || '').slice(0, 100) || null,
+        String(action || 'unknown').slice(0, 60),
+        String(transId || '').slice(0, 100) || null,
+        JSON.stringify(request || {}).slice(0, 60000),
+        JSON.stringify(response || {}).slice(0, 60000),
+        ok ? 1 : 0,
+        statusCode == null ? null : Number(statusCode),
+        String(message || '').slice(0, 500) || null,
+      ]
+    );
+  } catch (err) {
+    if (err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146)) return;
+    console.error('[fingerspot-cloud] gagal simpan command log:', err.message);
+  }
+}
+
+async function logged(action, cloudId, transId, requestPayload, fn) {
+  try {
+    const result = await fn();
+    await saveCommandLog({
+      cloudId,
+      action,
+      transId,
+      request: requestPayload,
+      response: result && result.data,
+      ok: true,
+      statusCode: result && result.status,
+      message: 'OK',
+    });
+    return result;
+  } catch (err) {
+    await saveCommandLog({
+      cloudId,
+      action,
+      transId,
+      request: requestPayload,
+      response: err && err.data,
+      ok: false,
+      statusCode: err && err.status,
+      message: err && err.message,
+    });
+    throw err;
+  }
+}
+
 async function getDevice({ cloudId, transId }) {
   const cloud_id = String(cloudId || '').trim();
   if (!cloud_id) throw badRequest('cloud_id (serial number/Cloud ID mesin) wajib diisi.');
-  return callApi('/get_device', { trans_id: transId || makeTransId('dev'), cloud_id });
+  const tx = transId || makeTransId('dev');
+  const payload = { trans_id: tx, cloud_id };
+  return logged('get_device', cloud_id, tx, payload, () => callApi('/get_device', payload));
 }
 
 async function setUserInfo({ cloudId, pin, name, privilege = 1, password = '', template = '', transId, extra = {} }) {
@@ -93,9 +151,8 @@ async function setUserInfo({ cloudId, pin, name, privilege = 1, password = '', t
       ...extra,
     },
   };
-  // template opsional (biometrik)
   if (template) payload.data.template = String(template);
-  return callApi('/set_userinfo', payload);
+  return logged('set_userinfo', cloud_id, payload.trans_id, payload, () => callApi('/set_userinfo', payload));
 }
 
 async function deleteUserInfo({ cloudId, pin, transId }) {
@@ -103,7 +160,8 @@ async function deleteUserInfo({ cloudId, pin, transId }) {
   const pinStr = String(pin || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
   if (!pinStr) throw badRequest('pin wajib diisi.');
-  return callApi('/delete_userinfo', { trans_id: transId || makeTransId('deluser'), cloud_id, pin: pinStr });
+  const payload = { trans_id: transId || makeTransId('deluser'), cloud_id, pin: pinStr };
+  return logged('delete_userinfo', cloud_id, payload.trans_id, payload, () => callApi('/delete_userinfo', payload));
 }
 
 async function registerOnline({ cloudId, pin, type, transId }) {
@@ -111,14 +169,13 @@ async function registerOnline({ cloudId, pin, type, transId }) {
   const pinStr = String(pin || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
   if (!pinStr) throw badRequest('pin wajib diisi.');
-  // type mengikuti dokumentasi Fingerspot (mis. fingerprint/face/vein/card atau kode sesuai device)
   const payload = {
     trans_id: transId || makeTransId('reg'),
     cloud_id,
     pin: pinStr,
   };
   if (type !== undefined && type !== null && String(type).trim() !== '') payload.type = String(type).trim();
-  return callApi('/reg_online', payload);
+  return logged('reg_online', cloud_id, payload.trans_id, payload, () => callApi('/reg_online', payload));
 }
 
 async function getUserInfo({ cloudId, pin, transId }) {
@@ -126,13 +183,15 @@ async function getUserInfo({ cloudId, pin, transId }) {
   const pinStr = String(pin || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
   if (!pinStr) throw badRequest('pin wajib diisi.');
-  return callApi('/get_userinfo', { trans_id: transId || makeTransId('getuser'), cloud_id, pin: pinStr });
+  const payload = { trans_id: transId || makeTransId('getuser'), cloud_id, pin: pinStr };
+  return logged('get_userinfo', cloud_id, payload.trans_id, payload, () => callApi('/get_userinfo', payload));
 }
 
 async function getAllPin({ cloudId, transId }) {
   const cloud_id = String(cloudId || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
-  return callApi('/get_all_pin', { trans_id: transId || makeTransId('allpin'), cloud_id });
+  const payload = { trans_id: transId || makeTransId('allpin'), cloud_id };
+  return logged('get_all_pin', cloud_id, payload.trans_id, payload, () => callApi('/get_all_pin', payload));
 }
 
 async function setTime({ cloudId, utc, daylightSavingTime, ntpServer, language, transId, extra = {} }) {
@@ -144,7 +203,6 @@ async function setTime({ cloudId, utc, daylightSavingTime, ntpServer, language, 
     cloud_id,
     ...extra,
   };
-  // Kirim field opsional hanya bila diisi, agar kompatibel dengan variasi API.
   if (utc !== undefined && utc !== null && String(utc).trim() !== '') payload.utc = String(utc).trim();
   if (daylightSavingTime !== undefined && daylightSavingTime !== null && String(daylightSavingTime).trim() !== '') {
     payload.daylight_saving_time = String(daylightSavingTime).trim();
@@ -152,17 +210,18 @@ async function setTime({ cloudId, utc, daylightSavingTime, ntpServer, language, 
   if (ntpServer !== undefined && ntpServer !== null && String(ntpServer).trim() !== '') payload.ntp_server = String(ntpServer).trim();
   if (language !== undefined && language !== null && String(language).trim() !== '') payload.language = String(language).trim();
 
-  return callApi('/set_time', payload);
+  return logged('set_time', cloud_id, payload.trans_id, payload, () => callApi('/set_time', payload));
 }
 
 async function restartDevice({ cloudId, transId, extra = {} }) {
   const cloud_id = String(cloudId || '').trim();
   if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
-  return callApi('/restart_device', {
+  const payload = {
     trans_id: transId || makeTransId('restart'),
     cloud_id,
     ...extra,
-  });
+  };
+  return logged('restart_device', cloud_id, payload.trans_id, payload, () => callApi('/restart_device', payload));
 }
 
 async function saveWebhookLog({ cloudId, type, transId, payload, headers }) {
@@ -200,6 +259,22 @@ async function listWebhookLogs({ cloudId = null, limit = 50 } = {}) {
   }
 }
 
+async function listCommandLogs({ cloudId = null, limit = 50 } = {}) {
+  const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+  try {
+    if (cloudId) {
+      return await db.queryAll(
+        `SELECT * FROM fingerspot_cloud_command_logs WHERE cloud_id = ? ORDER BY id DESC LIMIT ${lim}`,
+        [String(cloudId)]
+      );
+    }
+    return await db.queryAll(`SELECT * FROM fingerspot_cloud_command_logs ORDER BY id DESC LIMIT ${lim}`);
+  } catch (err) {
+    if (err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146)) return [];
+    throw err;
+  }
+}
+
 module.exports = {
   getConfig,
   ensureConfigured,
@@ -215,4 +290,5 @@ module.exports = {
   restartDevice,
   saveWebhookLog,
   listWebhookLogs,
+  listCommandLogs,
 };

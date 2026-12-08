@@ -91,6 +91,15 @@ const DEFAULTS = {
   fingerspot_cloud_api_url: 'https://developer.fingerspot.io/api',
   fingerspot_cloud_token: '',
   fingerspot_cloud_webhook_secret: '',
+  fingerspot_cloud_cloud_id: '',
+
+  // Google Sheets sync (Service Account)
+  google_sheets_enabled: 'false',
+  google_sheets_spreadsheet_id: '',
+  google_sheets_sheet_name: 'Rekap Absensi',
+  google_sheets_service_account_json: '',
+  google_sheets_last_sync_at: '',
+  google_sheets_last_status: '',
 };
 
 /**
@@ -309,6 +318,24 @@ function normalize(payload = {}) {
   text('fingerspot_cloud_api_url', 255, DEFAULTS.fingerspot_cloud_api_url);
   text('fingerspot_cloud_token', 500);
   text('fingerspot_cloud_webhook_secret', 200);
+  text('fingerspot_cloud_cloud_id', 100);
+
+  // Google Sheets sync
+  boolKey('google_sheets_enabled');
+  text('google_sheets_spreadsheet_id', 200);
+  text('google_sheets_sheet_name', 120, DEFAULTS.google_sheets_sheet_name);
+  if (payload.google_sheets_service_account_json !== undefined) {
+    // Simpan JSON apa adanya (dibatasi ukuran) agar private key tidak rusak.
+    const raw = String(payload.google_sheets_service_account_json || '').trim();
+    if (raw.length > 20000) throw badRequest('Service account JSON terlalu besar.');
+    out.google_sheets_service_account_json = raw;
+  }
+  if (payload.google_sheets_last_sync_at !== undefined) {
+    out.google_sheets_last_sync_at = str(payload.google_sheets_last_sync_at, { maxLength: 60 });
+  }
+  if (payload.google_sheets_last_status !== undefined) {
+    out.google_sheets_last_status = str(payload.google_sheets_last_status, { maxLength: 500 });
+  }
 
   // Jaga-jaga: cek in < cek out kecuali shift lintas malam yang diizinkan.
   if (out.global_check_in && out.global_check_out) {

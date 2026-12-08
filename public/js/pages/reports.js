@@ -80,11 +80,12 @@
       '<div class="card">' +
         '<div class="card-header">' +
           '<div><h2 class="card-title">Laporan Absensi</h2>' +
-          '<p class="card-subtitle">Pratinjau di layar, unduh sebagai Excel atau CSV</p></div>' +
+          '<p class="card-subtitle">Pratinjau di layar, unduh sebagai Excel/CSV, atau sync ke Google Sheet</p></div>' +
           '<div class="btn-group">' +
             '<button class="btn" id="repPreview">Tampilkan</button>' +
             '<button class="btn success" id="repExcel">&#11015; Excel</button>' +
             '<button class="btn" id="repCsv">&#11015; CSV</button>' +
+            '<button class="btn" id="repGSheet" style="background:#0f9d58;color:#fff;border-color:#0f9d58">Sync Google Sheet</button>' +
             '<button class="btn" id="repPrint">&#128424; Cetak</button>' +
           '</div>' +
         '</div>' +
@@ -144,6 +145,7 @@
     var excel = document.getElementById('repExcel');
     var csv = document.getElementById('repCsv');
     var print = document.getElementById('repPrint');
+    var gsheet = document.getElementById('repGSheet');
 
     if (fmt) fmt.addEventListener('change', function () {
       state.format = this.value;
@@ -153,6 +155,7 @@
     if (preview) preview.addEventListener('click', loadPreview);
     if (excel) excel.addEventListener('click', function () { download('excel'); });
     if (csv) csv.addEventListener('click', function () { download('csv'); });
+    if (gsheet) gsheet.addEventListener('click', syncGoogleSheet);
     if (print) print.addEventListener('click', printReport);
 
     // Filter lain ikut refresh pratinjau saat diganti.
@@ -460,6 +463,35 @@
       })
       .catch(function (err) {
         App.toast('Gagal mengunduh: ' + err.message, 'error');
+      });
+  }
+
+  function syncGoogleSheet() {
+    var f = readFilters();
+    var btn = document.getElementById('repGSheet');
+    var payload = query(f);
+    // Jangan kirim pagination pratinjau; server akan sync seluruh data.
+    delete payload.page;
+    delete payload.per_page;
+
+    if (btn) { btn.disabled = true; btn.textContent = 'Menyinkronkan...'; }
+    App.toast('Mengirim laporan ke Google Sheet...', 'info');
+
+    api.post('/reports/sync/google-sheets', payload)
+      .then(function (res) {
+        var d = res.data || {};
+        App.toast(res.message || ('Berhasil sync ' + (d.reportRows || 0) + ' baris ke Google Sheet.'), 'success');
+        if (d.spreadsheetId) {
+          var url = 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(d.spreadsheetId) + '/edit';
+          // Tampilkan toast lanjutan sederhana lewat console-safe link di message status.
+          window.__lastGoogleSheetUrl = url;
+        }
+      })
+      .catch(function (err) {
+        App.toast('Gagal sync Google Sheet: ' + err.message, 'error');
+      })
+      .finally(function () {
+        if (btn) { btn.disabled = false; btn.textContent = 'Sync Google Sheet'; }
       });
   }
 })();

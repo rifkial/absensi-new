@@ -188,8 +188,15 @@ router.get(
       throw badRequest(`Protokol "${device.protocol}" tidak mendukung pembacaan daftar user.`);
     }
 
-    const users = await adapter.listUsers(device);
-    const pins = users.map((u) => String(u.deviceUserId).trim()).filter(Boolean);
+    const raw = await adapter.listUsers(device);
+    const users = Array.isArray(raw)
+      ? raw
+      : (raw && Array.isArray(raw.users) ? raw.users : (raw && Array.isArray(raw.data) ? raw.data : null));
+    if (!users) {
+      const msg = (raw && raw.message) || `Protokol "${device.protocol}" tidak mendukung pembacaan daftar user dari mesin.`;
+      throw badRequest(msg);
+    }
+    const pins = users.map((u) => String(u && (u.deviceUserId ?? u.pin ?? u.user_id ?? '')).trim()).filter(Boolean);
     const matched = await mapPinsToEmployees(pins);
 
     const employeesById = new Map();
@@ -203,13 +210,13 @@ router.get(
     }
 
     const data = users.map((u) => {
-      const pin = String(u.deviceUserId).trim();
+      const pin = String((u && (u.deviceUserId ?? u.pin ?? u.user_id ?? '')) || '').trim();
       const employeeId = matched.get(pin);
       return {
-        uid: u.uid,
+        uid: (u && (u.uid ?? u.id ?? null)),
         device_user_id: pin,
-        name_on_device: u.name,
-        card_no: u.cardNo,
+        name_on_device: (u && (u.name ?? u.name_on_device ?? u.username ?? null)) || null,
+        card_no: (u && (u.cardNo ?? u.card_no ?? u.card ?? null)) || null,
         matched: Boolean(employeeId),
         employee: employeeId ? employeesById.get(employeeId) : null,
       };

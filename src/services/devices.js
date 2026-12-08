@@ -1,5 +1,6 @@
 'use strict';
 
+const config = require('../config');
 const db = require('../db/pool');
 const devices = require('../devices');
 const { badRequest, notFound, conflict, str, boolParam } = require('../utils/errors');
@@ -75,10 +76,14 @@ function normalize(payload, { partial = false } = {}) {
 
   if (payload.port !== undefined) {
     const port = Number(payload.port);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      throw badRequest('port harus angka bulat 1-65535.');
+    if (Number.isInteger(port) && port === 0) {
+      data.port = 0;
+    } else {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw badRequest('port harus angka bulat 1-65535.');
+      }
+      data.port = port;
     }
-    data.port = port;
   }
 
   if (payload.location !== undefined) data.location = str(payload.location, { maxLength: 150 }) || null;
@@ -123,6 +128,9 @@ async function create(payload) {
   if (adapter.protocol === 'zkteco-tcp' && !data.ip_address) {
     throw badRequest('ip_address wajib diisi untuk protokol zkteco-tcp.');
   }
+  if (adapter.protocol === 'fingerspot-cloud' && !data.serial_number) {
+    throw badRequest('serial_number (Cloud ID / Serial Number) wajib diisi untuk protokol Fingerspot Cloud.');
+  }
   if (!data.port) {
     data.port = data.protocol === 'zkteco-tcp'
       ? 4370
@@ -162,6 +170,10 @@ async function update(id, payload) {
     const ip = data.ip_address !== undefined ? data.ip_address : current.ip_address;
     if (!ip) throw badRequest('ip_address wajib diisi untuk protokol zkteco-tcp.');
   }
+  if (nextProtocol === 'fingerspot-cloud') {
+    const sn = data.serial_number !== undefined ? data.serial_number : current.serial_number;
+    if (!sn) throw badRequest('serial_number (Cloud ID / Serial Number) wajib diisi untuk protokol Fingerspot Cloud.');
+  }
 
   const columns = Object.keys(data);
   await db.execute(
@@ -174,21 +186,38 @@ async function update(id, payload) {
 
 async function remove(id) {
   const device = await getOrFail(id);
-  const logCount = await db.queryScalar('SELECT COUNT(*) FROM attendance_logs WHERE device_id = ?', [id]);
+  const logCount = Number(await db.queryScalar('SELECT COUNT(*) FROM attendance_logs WHERE device_id = ?', [id])) || 0;
 
-  if (Number(logCount) > 0) {
-    // Jangan hapus perangkat yang sudah punya log; nonaktifkan saja.
-    await db.execute('UPDATE devices SET is_active = 0, auto_sync = 0 WHERE id = ?', [id]);
-    return {
-      deleted: false,
-      archived: true,
-      device,
-      message: `Perangkat memiliki ${logCount} log sehingga tidak dihapus, 대신 dinonaktifkan.`,
-    };
+  // Lepaskan referensi yang bisa memblokir penghapusan (kompatibel dengan DB lama
+  // yang mungkin belum punya ON DELETE SET NULL).
+  await db.execute('UPDATE attendance_logs SET device_id = NULL WHERE device_id = ?', [id]).catch(() => {});
+  await db.execute('UPDATE sync_logs SET device_id = NULL WHERE device_id = ?', [id]).catch(() => {});
+  await db.execute('UPDATE fingerprint_templates SET device_id = NULL WHERE device_id = ?', [id]).catch(() => {});
+
+  try {
+    await db.execute('DELETE FROM devices WHERE id = ?', [id]);
+  } catch (err) {
+    // Fallback aman: bila masih terblokir FK, nonaktifkan saja agar tidak error.
+    if (err && (err.code === 'ER_ROW_IS_REFERENCED_2' || err.code === 'ER_ROW_IS_REFERENCED')) {
+      await db.execute('UPDATE devices SET is_active = 0, auto_sync = 0 WHERE id = ?', [id]);
+      return {
+        deleted: false,
+        archived: true,
+        device,
+        message: `Perangkat tidak bisa dihapus karena masih direferensikan data lain, jadi dinonaktifkan.`,
+      };
+    }
+    throw err;
   }
 
-  await db.execute('DELETE FROM devices WHERE id = ?', [id]);
-  return { deleted: true, archived: false, device, message: 'Perangkat dihapus.' };
+  return {
+    deleted: true,
+    archived: false,
+    device,
+    message: logCount > 0
+      ? `Perangkat dihapus. ${logCount} log absensi tetap tersimpan (referensi perangkat dilepas).`
+      : 'Perangkat dihapus.',
+  };
 }
 
 /** Uji konektivitas ke mesin tanpa menyimpan data. */

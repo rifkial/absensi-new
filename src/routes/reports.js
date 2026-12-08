@@ -6,6 +6,8 @@ const auth = require('../middleware/auth');
 const { wrap } = require('../middleware/error');
 const { badRequest } = require('../utils/errors');
 const reports = require('../services/reports');
+const googleSheets = require('../services/googleSheets');
+const settingsService = require('../services/settings');
 const { today, startOfMonth, toDate } = require('../utils/date');
 
 const router = express.Router();
@@ -112,6 +114,73 @@ router.get(
     res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
     res.setHeader('Content-Length', buffer.length);
     res.send(buffer);
+  })
+);
+
+
+function buildReportOptions(req) {
+  const format = String(req.body?.format || req.query?.format || 'rekap_harian');
+  assertFormat(format);
+  return {
+    format,
+    options: {
+      from: toDate(req.body?.from || req.query?.from) || startOfMonth(),
+      to: toDate(req.body?.to || req.query?.to) || today(),
+      month: req.body?.month || req.query?.month,
+      department_id: req.body?.department_id || req.query?.department_id,
+      employee_id: req.body?.employee_id || req.query?.employee_id,
+      device_id: req.body?.device_id || req.query?.device_id,
+      status: req.body?.status || req.query?.status,
+      limit: Math.min(50000, Number(req.body?.limit || req.query?.limit) || 50000),
+    },
+  };
+}
+
+/** Sync laporan ke Google Sheets (Service Account). */
+router.post(
+  '/sync/google-sheets',
+  auth.requirePermission('reports:export'),
+  wrap(async (req, res) => {
+    const { format, options } = buildReportOptions(req);
+    const report = await reports.build(format, options);
+    const result = await googleSheets.syncReport(report, {
+      spreadsheetId: req.body?.spreadsheet_id,
+      sheetName: req.body?.sheet_name,
+      serviceAccountJson: req.body?.service_account_json,
+    });
+    res.json({ ok: true, message: `Laporan berhasil disinkronkan ke Google Sheets (${result.reportRows} baris).`, data: result });
+  })
+);
+
+/** Tes koneksi Google Sheets (tanpa menulis data laporan). */
+router.post(
+  '/sync/google-sheets/test',
+  auth.requirePermission('reports:export'),
+  wrap(async (req, res) => {
+    const result = await googleSheets.testConnection({
+      spreadsheetId: req.body?.spreadsheet_id,
+      sheetName: req.body?.sheet_name,
+      serviceAccountJson: req.body?.service_account_json,
+    });
+    res.json({ ok: true, message: 'Koneksi Google Sheets berhasil.', data: result });
+  })
+);
+
+/** Status konfigurasi Google Sheets (tanpa membocorkan private key). */
+router.get(
+  '/sync/google-sheets/config',
+  auth.requirePermission('reports:read'),
+  wrap(async (req, res) => {
+    const cfg = await googleSheets.getConfig();
+    const stored = await settingsService.getStoredMap();
+    res.json({
+      ok: true,
+      data: {
+        ...googleSheets.maskConfig(cfg),
+        lastSyncAt: stored.google_sheets_last_sync_at || '',
+        lastStatus: stored.google_sheets_last_status || '',
+      },
+    });
   })
 );
 

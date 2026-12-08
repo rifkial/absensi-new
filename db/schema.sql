@@ -201,7 +201,7 @@ CREATE TABLE IF NOT EXISTS reimburses (
 CREATE TABLE IF NOT EXISTS devices (
   id                INT UNSIGNED NOT NULL AUTO_INCREMENT,
   name              VARCHAR(100) NOT NULL,
-  protocol          ENUM('zkteco-tcp','push-http','fkweb-http','csv') NOT NULL DEFAULT 'zkteco-tcp',
+  protocol          ENUM('zkteco-tcp','push-http','fkweb-http','fingerspot-cloud','csv') NOT NULL DEFAULT 'zkteco-tcp',
   ip_address        VARCHAR(45)  NULL,
   port              SMALLINT UNSIGNED NOT NULL DEFAULT 4370,
   location          VARCHAR(150) NULL,
@@ -666,4 +666,39 @@ CREATE TABLE IF NOT EXISTS payroll_audit (
   CONSTRAINT fk_payroll_audit_employee FOREIGN KEY (employee_id) REFERENCES employees       (id) ON DELETE SET NULL,
   CONSTRAINT fk_payroll_audit_actor    FOREIGN KEY (actor_id)    REFERENCES app_users       (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------------------------------------------------------------------------
+-- 21. Fingerspot Cloud API logs (command + webhook)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS fingerspot_cloud_command_logs (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  cloud_id      VARCHAR(100)  NULL,
+  action        VARCHAR(60)   NOT NULL,
+  trans_id      VARCHAR(100)  NULL,
+  request_json  MEDIUMTEXT    NULL,
+  response_json MEDIUMTEXT    NULL,
+  ok            TINYINT(1)    NOT NULL DEFAULT 0,
+  status_code   INT           NULL,
+  message       VARCHAR(500)  NULL,
+  created_at    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_fscloud_cmd_created (created_at),
+  KEY ix_fscloud_cmd_cloud (cloud_id, created_at),
+  KEY ix_fscloud_cmd_action (action, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS fingerspot_cloud_webhooks (
+  id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  cloud_id     VARCHAR(100) NULL,
+  event_type   VARCHAR(60)  NULL,
+  trans_id     VARCHAR(100) NULL,
+  payload_json MEDIUMTEXT   NULL,
+  headers_json TEXT         NULL,
+  received_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_fscloud_wh_received (received_at),
+  KEY ix_fscloud_wh_cloud (cloud_id, received_at),
+  KEY ix_fscloud_wh_trans (trans_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 DEALLOCATE PREPARE stmt;

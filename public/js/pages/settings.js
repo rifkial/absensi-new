@@ -23,6 +23,7 @@
             '<button class="btn ' + (tab === 'device' ? 'primary' : '') + '" data-tab="device">Perangkat &amp; Sinkron</button>' +
             '<button class="btn ' + (tab === 'notify' ? 'primary' : '') + '" data-tab="notify">Notifikasi</button>' +
             '<button class="btn ' + (tab === 'cloud' ? 'primary' : '') + '" data-tab="cloud">Fingerspot Cloud</button>' +
+            '<button class="btn ' + (tab === 'gsheets' ? 'primary' : '') + '" data-tab="gsheets">Google Sheet</button>' +
             '<button class="btn ' + (tab === 'cron' ? 'primary' : '') + '" data-tab="cron">Cronjob</button>' +
             '<button class="btn ' + (tab === 'system' ? 'primary' : '') + '" data-tab="system">Status Sistem</button>' +
             '<button class="btn ' + (tab === 'backup' ? 'primary' : '') + '" data-tab="backup">Backup</button>' +
@@ -63,6 +64,7 @@
         else if (tab === 'device') paintDevice(cached, box);
         else if (tab === 'notify') paintNotify(cached, box);
         else if (tab === 'cloud') paintCloud(cached, box);
+        else if (tab === 'gsheets') paintGoogleSheets(cached, box);
         else if (tab === 'cron') paintCron(cached, box);
         else if (tab === 'backup') paintBackup(box);
         else paintSystem(box, cached);
@@ -560,6 +562,7 @@
             field('Base URL API', 'fingerspot_cloud_api_url', s.fingerspot_cloud_api_url || 'https://developer.fingerspot.io/api', 'url', 'https://developer.fingerspot.io/api') +
             field('Bearer Token API', 'fingerspot_cloud_token', s.fingerspot_cloud_token, 'password', 'Token dari portal developer.fingerspot.io') +
             field('Webhook Secret (opsional)', 'fingerspot_cloud_webhook_secret', s.fingerspot_cloud_webhook_secret, 'text', 'secret untuk validasi callback') +
+            field('Cloud ID / Serial Number (default)', 'fingerspot_cloud_cloud_id', s.fingerspot_cloud_cloud_id, 'text', 'contoh: C26030513500523', '', '', 'Disimpan agar tidak perlu isi ulang saat tes/kirim perintah cloud.') +
           '</div>' +
           '<div class="callout mt"><strong>Webhook callback URL</strong><br>' +
             'Set URL webhook perangkat di portal Fingerspot ke: <code>' + esc(location.origin) + '/api/fingerspot-cloud/webhook</code>' +
@@ -571,7 +574,7 @@
           '</div>' +
           '<div style="margin-top:12px" class="row gap">' +
             '<button type="button" class="btn" id="btnCloudTest">Tes Koneksi Cloud (get_device)</button>' +
-            '<input id="cloudTestId" placeholder="Cloud ID / Serial Number" style="max-width:260px">' +
+            '<input id="cloudTestId" placeholder="Cloud ID / Serial Number" style="max-width:260px" value="' + esc(s.fingerspot_cloud_cloud_id || '') + '">' +
           '</div>' +
           '<div id="cloudTestResult" class="small mt"></div>' +
         '</div>' +
@@ -583,10 +586,84 @@
       var cloudId = (document.getElementById('cloudTestId').value || '').trim();
       var out = document.getElementById('cloudTestResult');
       if (!cloudId) { App.toast('Isi Cloud ID / Serial Number dulu.', 'error'); return; }
+      // Simpan cloud_id default agar tidak hilang setelah refresh/restart.
+      api.put('/settings', { fingerspot_cloud_cloud_id: cloudId }).catch(function () {});
       out.textContent = 'Menguji...';
       api.post('/fingerspot-cloud/test-connection', { cloud_id: cloudId })
         .then(function (res) { out.innerHTML = '<span class="badge success">OK</span> ' + esc(res.message || 'OK') + '<pre class="small" style="white-space:pre-wrap;margin-top:8px">' + esc(JSON.stringify(res.data || {}, null, 2)) + '</pre>'; })
         .catch(function (err) { out.innerHTML = '<span class="badge failed">Gagal</span> ' + esc(err.message); });
+    });
+  }
+
+  function paintGoogleSheets(s, box) {
+    var lastAt = s.google_sheets_last_sync_at ? App.fmtDateTime(s.google_sheets_last_sync_at) : 'Belum pernah';
+    var lastStatus = s.google_sheets_last_status || '-';
+    var hasJson = !!(s.google_sheets_service_account_json && String(s.google_sheets_service_account_json).trim());
+    box.innerHTML =
+      '<div class="card">' +
+        '<div class="card-header"><div><h2 class="card-title">Sync Laporan ke Google Sheet</h2>' +
+        '<p class="card-subtitle">Kirim data laporan ke Google Spreadsheet memakai Service Account (Google API account)</p></div></div>' +
+        '<div class="card-body">' +
+          '<div class="form-grid">' +
+            '<div class="field checkbox full"><input type="checkbox" id="google_sheets_enabled"' + (toBool(s.google_sheets_enabled) ? ' checked' : '') + '><label for="google_sheets_enabled">Aktifkan integrasi Google Sheets</label></div>' +
+            field('Spreadsheet ID', 'google_sheets_spreadsheet_id', s.google_sheets_spreadsheet_id, 'text', 'contoh: 1AbCDefGhIjkLmNoPqRsTuVwXyZ', '', '', 'Ambil dari URL spreadsheet: https://docs.google.com/spreadsheets/d/<strong>SPREADSHEET_ID</strong>/edit') +
+            field('Nama Sheet / Tab', 'google_sheets_sheet_name', s.google_sheets_sheet_name || 'Rekap Absensi', 'text', 'Rekap Absensi', '', '', 'Nama tab tujuan. Jika belum ada, tab akan dibuat otomatis.') +
+            '<div class="field full"><label for="google_sheets_service_account_json">Service Account JSON (API account)</label>' +
+              '<textarea id="google_sheets_service_account_json" rows="8" placeholder="{&#10;  &quot;type&quot;: &quot;service_account&quot;,&#10;  &quot;client_email&quot;: &quot;...&quot;,&#10;  &quot;private_key&quot;: &quot;-----BEGIN PRIVATE KEY-----...&quot;&#10;}" style="font-family:monospace;font-size:12px">' + esc(s.google_sheets_service_account_json || '') + '</textarea>' +
+              '<span class="help">Tempel isi file JSON service account dari Google Cloud Console. ' + (hasJson ? '<span class="badge success">JSON tersimpan</span>' : '<span class="badge warning">Belum diisi</span>') + '</span>' +
+            '</div>' +
+            '<div class="field"><label>Status Sinkron Terakhir</label><input type="text" value="' + esc(lastAt) + '" disabled></div>' +
+            '<div class="field"><label>Hasil Terakhir</label><input type="text" value="' + esc(lastStatus) + '" disabled></div>' +
+          '</div>' +
+          '<div class="callout mt"><strong>Cara setup</strong>' +
+            '<ol style="margin:8px 0 0 18px">' +
+              '<li>Buka Google Cloud Console, buat project (atau pakai yang ada).</li>' +
+              '<li>Aktifkan <strong>Google Sheets API</strong>.</li>' +
+              '<li>Buat <strong>Service Account</strong>, lalu buat key JSON dan unduh filenya.</li>' +
+              '<li>Buka Google Spreadsheet tujuan, klik <strong>Share</strong>, lalu tambahkan email service account (client_email) sebagai Editor.</li>' +
+              '<li>Tempel isi JSON di atas, isi Spreadsheet ID, lalu klik <strong>Simpan Perubahan</strong>.</li>' +
+            '</ol>' +
+          '</div>' +
+          '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">' +
+            '<button class="btn" id="gsTest" type="button">Tes Koneksi Google Sheet</button>' +
+            '<button class="btn" id="gsOpenSheet" type="button">Buka Spreadsheet</button>' +
+          '</div>' +
+          '<div id="gsTestResult" class="small mt"></div>' +
+        '</div>' +
+      '</div>';
+
+    bindSave();
+
+    var testBtn = document.getElementById('gsTest');
+    if (testBtn) testBtn.addEventListener('click', function () {
+      var out = document.getElementById('gsTestResult');
+      var payload = {
+        spreadsheet_id: (document.getElementById('google_sheets_spreadsheet_id') || {}).value || '',
+        sheet_name: (document.getElementById('google_sheets_sheet_name') || {}).value || '',
+        service_account_json: (document.getElementById('google_sheets_service_account_json') || {}).value || '',
+      };
+      out.innerHTML = '<span class="spinner"></span> Menguji koneksi...';
+      testBtn.disabled = true;
+      api.post('/reports/sync/google-sheets/test', payload)
+        .then(function (res) {
+          var d = res.data || {};
+          out.innerHTML = '<span class="badge success">OK</span> ' + esc(res.message || 'Koneksi berhasil.') +
+            '<div class="small" style="margin-top:6px">Spreadsheet: <strong>' + esc(d.spreadsheetTitle || d.spreadsheetId || '-') + '</strong>' +
+            '<br>Tab: <strong>' + esc(d.sheetName || '-') + '</strong> ' + (d.sheetExists ? '(sudah ada)' : '(akan dibuat saat sync)') +
+            (d.availableSheets && d.availableSheets.length ? '<br>Tab tersedia: ' + esc(d.availableSheets.join(', ')) : '') +
+            '</div>';
+        })
+        .catch(function (err) {
+          out.innerHTML = '<span class="badge failed">Gagal</span> ' + esc(err.message);
+        })
+        .finally(function () { testBtn.disabled = false; });
+    });
+
+    var openBtn = document.getElementById('gsOpenSheet');
+    if (openBtn) openBtn.addEventListener('click', function () {
+      var id = ((document.getElementById('google_sheets_spreadsheet_id') || {}).value || '').trim();
+      if (!id) { App.toast('Isi Spreadsheet ID dulu.', 'error'); return; }
+      window.open('https://docs.google.com/spreadsheets/d/' + encodeURIComponent(id) + '/edit', '_blank');
     });
   }
 
@@ -940,6 +1017,12 @@
         fingerspot_cloud_api_url: getVal(body, '#fingerspot_cloud_api_url') || 'https://developer.fingerspot.io/api',
         fingerspot_cloud_token: getVal(body, '#fingerspot_cloud_token'),
         fingerspot_cloud_webhook_secret: getVal(body, '#fingerspot_cloud_webhook_secret'),
+        fingerspot_cloud_cloud_id: getVal(body, '#fingerspot_cloud_cloud_id'),
+
+        google_sheets_enabled: chkVal(body, '#google_sheets_enabled'),
+        google_sheets_spreadsheet_id: getVal(body, '#google_sheets_spreadsheet_id'),
+        google_sheets_sheet_name: getVal(body, '#google_sheets_sheet_name'),
+        google_sheets_service_account_json: getVal(body, '#google_sheets_service_account_json'),
       });
 
       btn.disabled = true;

@@ -185,8 +185,8 @@ async function upgradeDevicesProtocol(conn) {
     conn,
     'devices',
     'protocol',
-    "ENUM('zkteco-tcp','push-http','fkweb-http','csv') NOT NULL DEFAULT 'zkteco-tcp'",
-    "'fkweb-http'"
+    "ENUM('zkteco-tcp','push-http','fkweb-http','fingerspot-cloud','csv') NOT NULL DEFAULT 'zkteco-tcp'",
+    "'fingerspot-cloud'"
   );
 }
 
@@ -336,6 +336,49 @@ async function upgradePayrollLines(conn) {
   }
 }
 
+async function upgradeFingerspotCloudLogs(conn) {
+  if (!(await tableExists(conn, 'fingerspot_cloud_command_logs'))) {
+    await conn.query(`
+      CREATE TABLE \`fingerspot_cloud_command_logs\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`cloud_id\` VARCHAR(100) NULL,
+        \`action\` VARCHAR(60) NOT NULL,
+        \`trans_id\` VARCHAR(100) NULL,
+        \`request_json\` MEDIUMTEXT NULL,
+        \`response_json\` MEDIUMTEXT NULL,
+        \`ok\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`status_code\` INT NULL,
+        \`message\` VARCHAR(500) NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        KEY \`ix_fscloud_cmd_created\` (\`created_at\`),
+        KEY \`ix_fscloud_cmd_cloud\` (\`cloud_id\`, \`created_at\`),
+        KEY \`ix_fscloud_cmd_action\` (\`action\`, \`created_at\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    changes.push('fingerspot_cloud_command_logs');
+  }
+
+  if (!(await tableExists(conn, 'fingerspot_cloud_webhooks'))) {
+    await conn.query(`
+      CREATE TABLE \`fingerspot_cloud_webhooks\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`cloud_id\` VARCHAR(100) NULL,
+        \`event_type\` VARCHAR(60) NULL,
+        \`trans_id\` VARCHAR(100) NULL,
+        \`payload_json\` MEDIUMTEXT NULL,
+        \`headers_json\` TEXT NULL,
+        \`received_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        KEY \`ix_fscloud_wh_received\` (\`received_at\`),
+        KEY \`ix_fscloud_wh_cloud\` (\`cloud_id\`, \`received_at\`),
+        KEY \`ix_fscloud_wh_trans\` (\`trans_id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    changes.push('fingerspot_cloud_webhooks');
+  }
+}
+
 /**
  * Terapkan seluruh upgrade. Wajib dipanggil SESUDAH `USE <database>` dan
  * SEBELUM schema.sql dieksekusi (schema.sql menambahkan FK di akhir).
@@ -351,6 +394,7 @@ async function applyUpgrades(conn) {
   await upgradeAttendanceDaily(conn);
   await upgradeShiftsDayTimes(conn);
   await upgradePayrollLines(conn);
+  await upgradeFingerspotCloudLogs(conn);
   await auditShiftWorkDays(conn);
 
   if (changes.length > 0) {

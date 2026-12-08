@@ -48,9 +48,10 @@ router.use(auth.requireAuth);
 
 router.get(
   '/config',
-  auth.requirePermission('settings:read'),
+  auth.requirePermission('devices:read'),
   wrap(async (req, res) => {
     const cfg = await cloud.getConfig();
+    const stored = await settingsService.getStoredMap();
     res.json({
       ok: true,
       data: {
@@ -59,19 +60,60 @@ router.get(
         token_set: Boolean(cfg.token),
         webhook_secret_set: Boolean(cfg.webhookSecret),
         webhook_url_hint: '/api/fingerspot-cloud/webhook',
+        cloud_id: String(stored.fingerspot_cloud_cloud_id || '').trim(),
       },
     });
   })
 );
 
+async function resolveCloudId(req) {
+  const direct = String(req.body?.cloud_id || req.body?.serial_number || req.query?.cloud_id || '').trim();
+  if (direct) return direct;
+  const stored = await settingsService.getStoredMap();
+  const fallback = String(stored.fingerspot_cloud_cloud_id || '').trim();
+  if (fallback) return fallback;
+  throw badRequest('cloud_id wajib diisi. Isi Cloud ID/Serial Number atau simpan default di Pengaturan > Fingerspot Cloud.');
+}
+
 router.post(
   '/test-connection',
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {
-    const cloudId = String(req.body?.cloud_id || req.body?.serial_number || '').trim();
-    if (!cloudId) throw badRequest('cloud_id wajib diisi.');
+    const cloudId = await resolveCloudId(req);
     const result = await cloud.getDevice({ cloudId });
     res.json({ ok: true, message: 'Koneksi Fingerspot Cloud API OK.', data: result.data });
+  })
+);
+
+router.post(
+  '/get-device',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const cloudId = await resolveCloudId(req);
+    const result = await cloud.getDevice({ cloudId });
+    res.json({ ok: true, message: 'Data device berhasil diambil dari Fingerspot Cloud.', data: result.data });
+  })
+);
+
+router.post(
+  '/get-all-pin',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const cloudId = await resolveCloudId(req);
+    const result = await cloud.getAllPin({ cloudId });
+    res.json({ ok: true, message: 'Daftar PIN berhasil diambil dari Fingerspot Cloud.', data: result.data });
+  })
+);
+
+router.post(
+  '/get-userinfo',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const cloudId = await resolveCloudId(req);
+    const pin = String(req.body?.pin || '').trim();
+    if (!pin) throw badRequest('pin wajib diisi.');
+    const result = await cloud.getUserInfo({ cloudId, pin });
+    res.json({ ok: true, message: `User info PIN ${pin} berhasil diambil dari Fingerspot Cloud.`, data: result.data });
   })
 );
 
@@ -79,7 +121,8 @@ router.post(
   '/set-user',
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {
-    const { cloud_id, pin, name, privilege, password, template, extra } = req.body || {};
+    const cloud_id = await resolveCloudId(req);
+    const { pin, name, privilege, password, template, extra } = req.body || {};
     const result = await cloud.setUserInfo({ cloudId: cloud_id, pin, name, privilege, password, template, extra: extra || {} });
 
     await audit.record({
@@ -99,7 +142,8 @@ router.post(
   '/delete-user',
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {
-    const { cloud_id, pin } = req.body || {};
+    const cloud_id = await resolveCloudId(req);
+    const { pin } = req.body || {};
     const result = await cloud.deleteUserInfo({ cloudId: cloud_id, pin });
 
     await audit.record({
@@ -119,7 +163,8 @@ router.post(
   '/register-online',
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {
-    const { cloud_id, pin, type } = req.body || {};
+    const cloud_id = await resolveCloudId(req);
+    const { pin, type } = req.body || {};
     const result = await cloud.registerOnline({ cloudId: cloud_id, pin, type });
 
     await audit.record({
@@ -139,7 +184,8 @@ router.post(
   '/set-time',
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {
-    const { cloud_id, utc, daylight_saving_time, ntp_server, language, extra } = req.body || {};
+    const cloud_id = await resolveCloudId(req);
+    const { utc, daylight_saving_time, ntp_server, language, extra } = req.body || {};
     const result = await cloud.setTime({
       cloudId: cloud_id,
       utc,
@@ -166,7 +212,8 @@ router.post(
   '/restart-device',
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {
-    const { cloud_id, extra } = req.body || {};
+    const cloud_id = await resolveCloudId(req);
+    const { extra } = req.body || {};
     const result = await cloud.restartDevice({ cloudId: cloud_id, extra: extra || {} });
 
     await audit.record({
@@ -188,6 +235,29 @@ router.get(
   wrap(async (req, res) => {
     const rows = await cloud.listWebhookLogs({ cloudId: req.query.cloud_id || null, limit: req.query.limit || 50 });
     res.json({ ok: true, data: rows });
+  })
+);
+
+router.get(
+  '/command-logs',
+  auth.requirePermission('devices:read'),
+  wrap(async (req, res) => {
+    const rows = await cloud.listCommandLogs({ cloudId: req.query.cloud_id || null, limit: req.query.limit || 50 });
+    res.json({ ok: true, data: rows });
+  })
+);
+
+router.get(
+  '/history',
+  auth.requirePermission('devices:read'),
+  wrap(async (req, res) => {
+    const cloudId = req.query.cloud_id || null;
+    const limit = req.query.limit || 50;
+    const [commands, webhooks] = await Promise.all([
+      cloud.listCommandLogs({ cloudId, limit }),
+      cloud.listWebhookLogs({ cloudId, limit }),
+    ]);
+    res.json({ ok: true, data: { commands, webhooks } });
   })
 );
 
