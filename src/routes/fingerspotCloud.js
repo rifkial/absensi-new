@@ -118,6 +118,65 @@ router.post(
 );
 
 router.post(
+  '/get-attlog',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const cloudId = await resolveCloudId(req);
+    const { start_date, end_date } = req.body || {};
+    const result = await cloud.getAttlog({ cloudId, startDate: start_date || null, endDate: end_date || null });
+    res.json({ ok: true, message: 'Log absensi cloud berhasil diambil (get_attlog).', data: result.data });
+  })
+);
+
+router.post(
+  '/sync-attlog',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const cloudId = await resolveCloudId(req);
+    const { start_date, end_date, device_id } = req.body || {};
+    const result = await cloud.importAttlogs({
+      cloudId,
+      startDate: start_date || null,
+      endDate: end_date || null,
+      deviceId: device_id || null,
+    });
+
+    // Regenerate rekap harian untuk rentang tanggal log yang terpengaruh (best-effort).
+    let regenerated = null;
+    if (result.affected_start && result.affected_end) {
+      try {
+        const attendance = require('../services/attendance');
+        regenerated = await attendance.regenerateRange(result.affected_start, result.affected_end);
+      } catch (e) {
+        regenerated = { error: e.message };
+      }
+    }
+
+    await audit.record({
+      userId: req.user.id,
+      ip: audit.ipOf(req),
+      action: 'fingerspot_cloud.sync_attlog',
+      entity: 'attendance_logs',
+      entityId: null,
+      detail: { cloud_id: cloudId, start_date, end_date, ...result, regenerated },
+    });
+
+    const msg = `Sync cloud selesai: ${result.inserted} log baru, ${result.duplicated} duplikat, ${result.unmatched} PIN belum terdaftar lokal (fetched ${result.fetched}).`;
+    res.json({ ok: true, message: msg, data: { ...result, regenerated } });
+  })
+);
+
+router.get(
+  '/users-status',
+  auth.requirePermission('devices:sync'),
+  wrap(async (req, res) => {
+    const cloudId = await resolveCloudId(req);
+    const result = await cloud.listCloudUsersWithLocalStatus({ cloudId });
+    res.json({ ok: true, message: 'Status user cloud vs lokal berhasil dimuat.', data: result });
+  })
+);
+
+router.post(
   '/set-user',
   auth.requirePermission('devices:sync'),
   wrap(async (req, res) => {

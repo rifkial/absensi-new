@@ -224,6 +224,225 @@ async function restartDevice({ cloudId, transId, extra = {} }) {
   return logged('restart_device', cloud_id, payload.trans_id, payload, () => callApi('/restart_device', payload));
 }
 
+async function getAttlog({ cloudId, startDate, endDate, transId, extra = {} }) {
+  const cloud_id = String(cloudId || '').trim();
+  if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
+  const payload = {
+    trans_id: transId || makeTransId('attlog'),
+    cloud_id,
+    ...extra,
+  };
+  // Nama field tanggal bisa berbeda antar implementasi; kirim beberapa alias umum.
+  if (startDate) {
+    payload.start_date = String(startDate).slice(0, 10);
+    payload.start_time = String(startDate).slice(0, 10);
+    payload.date_start = String(startDate).slice(0, 10);
+  }
+  if (endDate) {
+    payload.end_date = String(endDate).slice(0, 10);
+    payload.end_time = String(endDate).slice(0, 10);
+    payload.date_end = String(endDate).slice(0, 10);
+  }
+  return logged('get_attlog', cloud_id, payload.trans_id, payload, () => callApi('/get_attlog', payload));
+}
+
+function normalizeAttlogRows(data) {
+  const root = data && typeof data === 'object' ? data : {};
+  const candidates = [
+    root.data,
+    root.data && root.data.data,
+    root.data && root.data.rows,
+    root.data && root.data.logs,
+    root.data && root.data.attlog,
+    root.rows,
+    root.logs,
+    root.attlog,
+    root.result,
+  ];
+  let rows = [];
+  for (const c of candidates) {
+    if (Array.isArray(c)) { rows = c; break; }
+  }
+  // sometimes data is directly array
+  if (!rows.length && Array.isArray(root)) rows = root;
+
+  return rows.map((r) => {
+    const row = r && typeof r === 'object' ? r : {};
+    const pin = String(row.pin ?? row.PIN ?? row.user_id ?? row.userId ?? row.pin_user ?? row.badgenumber ?? '').trim();
+    const scanRaw = row.scan_date ?? row.scanDate ?? row.datetime ?? row.date_time ?? row.time ?? row.att_time ?? row.check_time ?? row.waktu ?? null;
+    const scanDate = scanRaw ? new Date(String(scanRaw).replace(' ', 'T')) : null;
+    const verify = row.verify ?? row.verify_mode ?? row.verification ?? row.verifyMode ?? 0;
+    const status = row.status_scan ?? row.status ?? row.inout_mode ?? row.log_state ?? row.statusScan ?? 0;
+    return {
+      pin,
+      scan_date: scanDate && !Number.isNaN(scanDate.getTime()) ? scanDate : null,
+      scan_date_raw: scanRaw,
+      verify_mode: Number.isFinite(Number(verify)) ? Number(verify) : 0,
+      status_scan: Number.isFinite(Number(status)) ? Number(status) : 0,
+      raw: row,
+    };
+  }).filter((r) => r.pin && r.scan_date);
+}
+
+async function importAttlogs({ cloudId, startDate, endDate, deviceId = null }) {
+  const cloud_id = String(cloudId || '').trim();
+  if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
+  const result = await getAttlog({ cloudId: cloud_id, startDate, endDate });
+  const rows = normalizeAttlogRows(result.data);
+
+  // resolve device by explicit id or cloud serial
+  let resolvedDeviceId = deviceId ? Number(deviceId) : null;
+  if (!resolvedDeviceId) {
+    const dev = await db.queryOne(
+      `SELECT id FROM devices WHERE serial_number = ? ORDER BY id DESC LIMIT 1`,
+      [cloud_id]
+    );
+    if (dev) resolvedDeviceId = dev.id;
+  }
+  if (!resolvedDeviceId) {
+    const dev2 = await db.queryOne(
+      `SELECT id FROM devices WHERE protocol='fingerspot-cloud' AND serial_number = ? ORDER BY id DESC LIMIT 1`,
+      [cloud_id]
+    );
+    if (dev2) resolvedDeviceId = dev2.id;
+  }
+
+  // map pins to employees
+  const pins = [...new Set(rows.map((r) => r.pin))];
+  let empByPin = new Map();
+  if (pins.length) {
+    const placeholders = pins.map(() => '?').join(',');
+    const emps = await db.queryAll(
+      `SELECT id, device_user_id FROM employees WHERE device_user_id IN (${placeholders})`,
+      pins
+    );
+    for (const e of emps) empByPin.set(String(e.device_user_id).trim(), e.id);
+  }
+
+  let inserted = 0;
+  let duplicated = 0;
+  let unmatched = 0;
+  let affectedMin = null;
+  let affectedMax = null;
+
+  for (const r of rows) {
+    const employeeId = empByPin.get(r.pin) || null;
+    if (!employeeId) unmatched += 1;
+    const dt = r.scan_date;
+    const pad = (n) => String(n).padStart(2, '0');
+    const logTime = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+    const logDate = logTime.slice(0, 10);
+    if (!affectedMin || logDate < affectedMin) affectedMin = logDate;
+    if (!affectedMax || logDate > affectedMax) affectedMax = logDate;
+
+    const res = await db.execute(
+      `INSERT INTO attendance_logs
+        (device_id, employee_id, device_user_id, log_time, log_date, log_state, verify_mode, work_code, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'import')
+       ON DUPLICATE KEY UPDATE
+         employee_id = COALESCE(VALUES(employee_id), employee_id),
+         device_id = COALESCE(VALUES(device_id), device_id)`,
+      [
+        resolvedDeviceId || null,
+        employeeId,
+        r.pin,
+        logTime,
+        logDate,
+        Number(r.status_scan || 0),
+        Number(r.verify_mode || 0),
+        '',
+      ]
+    );
+    if (res.affectedRows === 1) inserted += 1;
+    else duplicated += 1;
+  }
+
+  return {
+    ok: true,
+    cloud_id,
+    device_id: resolvedDeviceId,
+    fetched: rows.length,
+    inserted,
+    duplicated,
+    unmatched,
+    affected_start: affectedMin,
+    affected_end: affectedMax,
+    raw_count_hint: rows.length,
+    sample: rows.slice(0, 3).map((r) => ({ pin: r.pin, scan_date_raw: r.scan_date_raw, status_scan: r.status_scan })),
+  };
+}
+
+async function listCloudUsersWithLocalStatus({ cloudId }) {
+  const cloud_id = String(cloudId || '').trim();
+  if (!cloud_id) throw badRequest('cloud_id wajib diisi.');
+  const result = await getAllPin({ cloudId: cloud_id });
+  const data = result && result.data;
+
+  // extract pin list from various response shapes
+  let pins = [];
+  const candidates = [
+    data && data.data,
+    data && data.data && data.data.pin,
+    data && data.pin,
+    data && data.pins,
+    data && data.users,
+    data,
+  ];
+  for (const c of candidates) {
+    if (Array.isArray(c)) {
+      pins = c.map((x) => {
+        if (x && typeof x === 'object') return String(x.pin ?? x.PIN ?? x.user_id ?? x.id ?? '').trim();
+        return String(x || '').trim();
+      }).filter(Boolean);
+      if (pins.length) break;
+    }
+  }
+  pins = [...new Set(pins)];
+
+  let employees = [];
+  if (pins.length) {
+    const placeholders = pins.map(() => '?').join(',');
+    employees = await db.queryAll(
+      `SELECT id, employee_code, name, device_user_id
+         FROM employees WHERE device_user_id IN (${placeholders})
+         ORDER BY name ASC`,
+      pins
+    );
+  }
+  const byPin = new Map();
+  for (const e of employees) byPin.set(String(e.device_user_id).trim(), e);
+
+  const rows = pins.map((pin) => {
+    const emp = byPin.get(pin) || null;
+    return {
+      pin,
+      registered_local: Boolean(emp),
+      employee: emp ? { id: emp.id, employee_code: emp.employee_code, name: emp.name, is_active: emp.status === 'aktif' } : null,
+    };
+  });
+
+  // also report local employees with PIN not in cloud
+  const localWithPin = await db.queryAll(
+    `SELECT id, employee_code, name, device_user_id
+       FROM employees WHERE device_user_id IS NOT NULL AND TRIM(device_user_id) <> '' AND status = 'aktif'
+       ORDER BY name ASC LIMIT 500`
+  );
+  const cloudPinSet = new Set(pins);
+  const missingInCloud = localWithPin
+    .filter((e) => !cloudPinSet.has(String(e.device_user_id).trim()))
+    .map((e) => ({ id: e.id, employee_code: e.employee_code, name: e.name, device_user_id: e.device_user_id }));
+
+  return {
+    cloud_id,
+    total_cloud_pins: pins.length,
+    matched_local: rows.filter((r) => r.registered_local).length,
+    not_registered_local: rows.filter((r) => !r.registered_local).length,
+    pins: rows,
+    missing_in_cloud: missingInCloud,
+    raw: data,
+  };
+}
+
 async function saveWebhookLog({ cloudId, type, transId, payload, headers }) {
   try {
     await db.execute(
@@ -286,6 +505,9 @@ module.exports = {
   registerOnline,
   getUserInfo,
   getAllPin,
+  getAttlog,
+  importAttlogs,
+  listCloudUsersWithLocalStatus,
   setTime,
   restartDevice,
   saveWebhookLog,

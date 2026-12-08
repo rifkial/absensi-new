@@ -1451,11 +1451,18 @@
           '<div class="form-grid">' +
             '<div class="field"><label>Cloud ID / Serial Number</label><input id="cloudPageFetchId" placeholder="Cloud ID / SN"></div>' +
             '<div class="field"><label>PIN (untuk get_userinfo)</label><input id="cloudPageFetchPin" placeholder="PIN user"></div>' +
+            '<div class="field"><label>Tanggal Mulai (get_attlog)</label><input id="cloudPageStartDate" type="date"></div>' +
+            '<div class="field"><label>Tanggal Akhir (get_attlog)</label><input id="cloudPageEndDate" type="date"></div>' +
           '</div>' +
           '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">' +
             '<button class="btn sm" id="btnCloudPageGetDevice" type="button">Ambil Info Device</button>' +
             '<button class="btn sm" id="btnCloudPageGetAllPin" type="button">Ambil Semua PIN</button>' +
             '<button class="btn sm" id="btnCloudPageGetUserInfo" type="button">Ambil User Info (PIN)</button>' +
+            '<button class="btn sm" id="btnCloudPageUsersStatus" type="button">Cek User Cloud vs Lokal</button>' +
+            '<button class="btn sm" id="btnCloudPageGetAttlog" type="button">Ambil Attlog (Preview)</button>' +
+            '<button class="btn sm primary" id="btnCloudPageSyncAttlog" type="button">Sync Log Cloud (Manual)</button>' +
+          '</div>' +
+          '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">' +
             '<button class="btn sm primary" id="btnCloudSaveDevice" type="button">Simpan ke Perangkat (DB)</button>' +
             '<button class="btn sm" id="btnCloudOpenSetUser" type="button">Kirim Data Karyawan (set_userinfo)</button>' +
             '<button class="btn sm" id="btnCloudOpenRegOnline" type="button">Reg User Online (reg_online)</button>' +
@@ -1467,8 +1474,18 @@
       onMount: function (el) {
         var idInput = el.querySelector('#cloudPageFetchId');
         var pinInput = el.querySelector('#cloudPageFetchPin');
+        var startInput = el.querySelector('#cloudPageStartDate');
+        var endInput = el.querySelector('#cloudPageEndDate');
         var result = el.querySelector('#cloudPageFetchResult');
         var lastDeviceInfo = null;
+        // default range: today
+        try {
+          var today = new Date();
+          var y=today.getFullYear(), m=String(today.getMonth()+1).padStart(2,'0'), d=String(today.getDate()).padStart(2,'0');
+          var iso = y+'-'+m+'-'+d;
+          if (startInput && !startInput.value) startInput.value = iso;
+          if (endInput && !endInput.value) endInput.value = iso;
+        } catch (e) {}
 
         function showResult(title, res, isError) {
           if (!result) return;
@@ -1531,6 +1548,66 @@
             if (!pin) { App.toast('Isi PIN untuk get_userinfo.', 'error'); return; }
             result.innerHTML = App.loading('Mengambil user info...');
             api.post('/fingerspot-cloud/get-userinfo', { cloud_id: id, pin: pin }).then(function (r) { showResult('User Info (get_userinfo) PIN ' + pin, r); }).catch(function (err) { showResult('Gagal ambil user info', err, true); });
+          });
+
+          el.querySelector('#btnCloudPageUsersStatus').addEventListener('click', function () {
+            var id = cloudId();
+            if (!id) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+            result.innerHTML = App.loading('Mengecek user cloud vs karyawan lokal...');
+            api.get('/fingerspot-cloud/users-status', { cloud_id: id }).then(function (r) {
+              var d = (r && r.data) || {};
+              var rows = d.pins || [];
+              var html = '<div class="callout success"><strong>Status User Cloud vs Lokal</strong>' +
+                '<div class="small" style="margin-top:4px">Cloud ID: <code>' + esc(d.cloud_id || id) + '</code> | PIN cloud: ' + esc(String(d.total_cloud_pins||0)) +
+                ' | cocok lokal: ' + esc(String(d.matched_local||0)) + ' | belum terdaftar lokal: ' + esc(String(d.not_registered_local||0)) + '</div></div>';
+              html += '<div class="small muted" style="margin:8px 0">Daftar PIN cloud (cek apakah PIN sudah terdaftar di master karyawan lokal):</div>';
+              html += '<div class="table-wrap"><table class="table"><thead><tr><th>PIN Cloud</th><th>Status Lokal</th><th>Karyawan Lokal</th></tr></thead><tbody>';
+              if (!rows.length) html += '<tr><td colspan="3" class="muted">Tidak ada PIN dari cloud / response kosong.</td></tr>';
+              rows.slice(0, 500).forEach(function (row) {
+                html += '<tr>' +
+                  '<td class="mono">' + esc(row.pin) + '</td>' +
+                  '<td>' + (row.registered_local ? '<span class="badge success">Sudah Terdaftar</span>' : '<span class="badge failed">Belum Terdaftar</span>') + '</td>' +
+                  '<td>' + (row.employee ? esc(row.employee.employee_code + ' - ' + row.employee.name) : '<span class="muted">-</span>') + '</td>' +
+                '</tr>';
+              });
+              html += '</tbody></table></div>';
+              var miss = d.missing_in_cloud || [];
+              html += '<div class="small muted" style="margin:10px 0 6px">Karyawan lokal aktif (punya PIN) yang belum ada di cloud: ' + esc(String(miss.length)) + '</div>';
+              if (miss.length) {
+                html += '<div class="table-wrap"><table class="table"><thead><tr><th>PIN Lokal</th><th>Karyawan</th></tr></thead><tbody>';
+                miss.slice(0, 200).forEach(function (m) {
+                  html += '<tr><td class="mono">' + esc(m.fingerprint_pin || '-') + '</td><td>' + esc((m.employee_code || '-') + ' - ' + (m.name || '-')) + '</td></tr>';
+                });
+                html += '</tbody></table></div>';
+              }
+              result.innerHTML = html;
+            }).catch(function (err) { showResult('Gagal cek user cloud vs lokal', err, true); });
+          });
+
+          el.querySelector('#btnCloudPageGetAttlog').addEventListener('click', function () {
+            var id = cloudId();
+            if (!id) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+            var start = startInput ? startInput.value : '';
+            var end = endInput ? endInput.value : '';
+            result.innerHTML = App.loading('Mengambil attlog cloud (preview)...');
+            api.post('/fingerspot-cloud/get-attlog', { cloud_id: id, start_date: start || null, end_date: end || null }).then(function (r) {
+              showResult('Preview Attlog (get_attlog)', r);
+            }).catch(function (err) { showResult('Gagal ambil attlog cloud', err, true); });
+          });
+
+          el.querySelector('#btnCloudPageSyncAttlog').addEventListener('click', function () {
+            var id = cloudId();
+            if (!id) { App.toast('Cloud ID / Serial Number wajib diisi.', 'error'); return; }
+            var start = startInput ? startInput.value : '';
+            var end = endInput ? endInput.value : '';
+            var okConfirm = window.confirm('Sync manual log cloud (get_attlog) untuk Cloud ID ' + id + '?\nRentang: ' + (start || '-') + ' s/d ' + (end || '-') + '\n\nLog akan disimpan ke attendance_logs (duplikat diabaikan).');
+            if (!okConfirm) return;
+            result.innerHTML = App.loading('Sync manual attlog cloud...');
+            api.post('/fingerspot-cloud/sync-attlog', { cloud_id: id, start_date: start || null, end_date: end || null }).then(function (r) {
+              showResult('Sync Attlog Cloud Selesai', r);
+              App.toast((r && r.message) || 'Sync cloud selesai.', 'success');
+              loadCloudHistory();
+            }).catch(function (err) { showResult('Gagal sync attlog cloud', err, true); });
           });
 
           el.querySelector('#btnCloudOpenSetUser').addEventListener('click', function () {
