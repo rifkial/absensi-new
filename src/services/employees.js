@@ -367,6 +367,16 @@ const EMPLOYEE_CSV_TEMPLATE = [
   '002,2,Siti Aminah,P,1,2,2,081234567891,siti@contoh.com,2024-02-01,aktif,12',
 ].join('\n');
 
+/**
+ * Nilai kosong pada kolom opsional CSV. Angka `0` sering dipakai penanda
+ * kosong; id database dimulai dari 1 dan kolom opsional lain boleh dikosongkan.
+ */
+function optionalCsvValue(value) {
+  if (value === '' || value === null || value === undefined) return undefined;
+  if (String(value).trim() === '0') return undefined;
+  return value;
+}
+
 /** Impor karyawan dari array baris CSV (dipakai oleh endpoint /api/employees/import). */
 async function importFromRows(rows) {
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -419,15 +429,14 @@ async function importFromRows(rows) {
       name: get('name'),
       device_user_id: get('device_user_id') || undefined,
       gender: get('gender') || undefined,
-      phone: get('phone') || undefined,
-      email: get('email') || undefined,
-      hire_date: get('hire_date') || undefined,
+      phone: optionalCsvValue(get('phone')),
+      email: optionalCsvValue(get('email')),
+      hire_date: optionalCsvValue(get('hire_date')),
       status: get('status') || undefined,
       annual_leave_quota: get('annual_leave_quota') || undefined,
     };
     for (const key of ['department_id', 'position_id', 'shift_id']) {
-      const value = get(key);
-      payload[key] = value === '' ? undefined : value;
+      payload[key] = optionalCsvValue(get(key));
     }
 
     try {

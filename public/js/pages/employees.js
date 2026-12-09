@@ -17,6 +17,20 @@
   var stats = {};
   var showFingerprintColumn = readShowFingerprintColumn();
 
+  var STATUS_KARYAWAN_LABELS = {
+    tetap: 'Karyawan Tetap',
+    kontrak: 'Karyawan Kontrak (PKWT)',
+    harian_lepas: 'Karyawan Harian Lepas',
+    magang: 'Karyawan Magang',
+  };
+
+  var STATUS_KARYAWAN_BADGE = {
+    tetap: 'success',
+    kontrak: 'info',
+    harian_lepas: 'warning',
+    magang: 'idle',
+  };
+
   function readShowFingerprintColumn() {
     try {
       var stored = window.localStorage.getItem('employees.show_fingerprint');
@@ -264,6 +278,12 @@
         if (r.status === 'resign') return '<span class="badge warning">Resign</span>';
         return '<span class="badge idle">Nonaktif</span>';
       } },
+      { key: 'status_karyawan', label: 'Status Karyawan', render: function (r) {
+        var statusKaryawan = r.status_karyawan || 'tetap';
+        var label = STATUS_KARYAWAN_LABELS[statusKaryawan] || statusKaryawan || STATUS_KARYAWAN_LABELS.tetap;
+        var badge = STATUS_KARYAWAN_BADGE[statusKaryawan] || 'idle';
+        return '<span class="badge ' + badge + '">' + esc(label) + '</span>';
+      } },
       { key: 'annual_leave_quota', label: 'Cuti Tahunan', align: 'right', render: function (r) {
         return quotaCell(r);
       } },
@@ -371,7 +391,7 @@
         selectField('status', 'Status', isEdit ? row.status : 'aktif',
           [['aktif', 'Aktif'], ['nonaktif', 'Nonaktif'], ['resign', 'Resign']]) +
         selectField('status_karyawan', 'Status Karyawan', isEdit ? row.status_karyawan : 'tetap',
-          [['tetap', 'Karyawan Tetap'], ['kontrak', 'Karyawan Kontrak (PKWT)'], ['harian_lepas', 'Karyawan Harian Lepas'], ['magang', 'Karyawan Magang']]) +
+          Object.keys(STATUS_KARYAWAN_LABELS).map(function (key) { return [key, STATUS_KARYAWAN_LABELS[key]]; })) +
         quotaField(isEdit ? row : null) +
         field('address', 'Alamat', isEdit ? row.address || '' : '', false, '', 'textarea') +
         field('notes', 'Catatan', isEdit ? row.notes || '' : '', false, '', 'textarea') +
@@ -699,8 +719,7 @@
                   { key: 'hire_date', label: 'Tanggal Masuk', render: function (r) { return App.fmtDate(r.hire_date); } },
                   { key: 'status', label: 'Status' },
                   { key: 'status_karyawan', label: 'Status Karyawan', render: function (r) {
-                    var labels = { tetap: 'Karyawan Tetap', kontrak: 'Karyawan Kontrak (PKWT)', harian_lepas: 'Karyawan Harian Lepas', magang: 'Karyawan Magang' };
-                    return esc(labels[r.status_karyawan] || r.status_karyawan || 'Karyawan Tetap');
+                    return esc(STATUS_KARYAWAN_LABELS[r.status_karyawan] || r.status_karyawan || STATUS_KARYAWAN_LABELS.tetap);
                   } },
                 ], [e], { empty: 'Data tidak ditemukan.' }) +
 
@@ -1141,18 +1160,25 @@
             api.upload('/employees/import', form)
               .then(function (res) {
                 var d = res.data || {};
+                var created = d.created != null ? d.created : d.inserted;
+                var errors = (d.errors || []).slice(0, 50).map(function (err) {
+                  return {
+                    row: err.baris != null ? err.baris : (err.row != null ? err.row : '-'),
+                    message: err.pesan != null ? err.pesan : (err.message || '-'),
+                  };
+                });
                 resultBox.innerHTML =
                   '<div class="callout success"><strong>Impor selesai</strong>' +
                   'Total baris: ' + App.formatNumber(d.total) +
-                  ' | Dibuat: ' + App.formatNumber(d.inserted) +
+                  ' | Dibuat: ' + App.formatNumber(created) +
                   ' | Diperbarui: ' + App.formatNumber(d.updated) +
                   (d.failed ? ' | Gagal: ' + App.formatNumber(d.failed) : '') +
                   '</div>' +
-                  (d.errors && d.errors.length
+                  (errors.length
                     ? App.table([
                         { key: 'row', label: 'Baris' },
                         { key: 'message', label: 'Masalah' },
-                      ], d.errors.slice(0, 50), { empty: 'Tidak ada error.' })
+                      ], errors, { empty: 'Tidak ada error.' })
                     : '');
 
                 load();
