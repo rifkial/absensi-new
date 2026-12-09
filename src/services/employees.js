@@ -34,6 +34,13 @@ async function list(query = {}) {
   const where = [];
   const params = [];
 
+  if (query.id !== undefined && query.id !== null && String(query.id).trim() !== '') {
+    const id = Number(query.id);
+    if (!Number.isInteger(id) || id < 1) throw badRequest('id harus bilangan bulat positif.');
+    where.push('e.id = ?');
+    params.push(id);
+  }
+
   const search = str(query.search ?? query.q, { maxLength: 100 });
   if (search) {
     where.push('(e.name LIKE ? OR e.employee_code LIKE ? OR e.device_user_id LIKE ? OR e.email LIKE ?)');
@@ -71,15 +78,26 @@ async function list(query = {}) {
 
   const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
 
-  const allowedSort = ['name', 'employee_code', 'department_name', 'status', 'hire_date', 'created_at', 'id'];
+  const allowedSort = [
+    'name',
+    'employee_code',
+    'device_user_id',
+    'department_name',
+    'status',
+    'hire_date',
+    'created_at',
+    'id',
+  ];
   const sortColumn = allowedSort.includes(query.sort_by) ? query.sort_by : 'name';
   const sortDir = String(query.sort_dir || 'asc').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+  const orderColumn = sortColumn === 'id' ? 'e.id' : sortColumn;
+  const orderTieBreaker = sortColumn === 'id' ? '' : ', e.id ASC';
 
   const total = await db.queryScalar(`SELECT COUNT(*) ${BASE_FROM} ${whereSql}`, params);
 
   const rows = await db.queryAll(
     `SELECT ${SELECT_COLUMNS} ${BASE_FROM} ${whereSql}
-      ORDER BY ${sortColumn} ${sortDir}, e.id ASC
+      ORDER BY ${orderColumn} ${sortDir}${orderTieBreaker}
       LIMIT ? OFFSET ?`,
     [...params, perPage, offset]
   );

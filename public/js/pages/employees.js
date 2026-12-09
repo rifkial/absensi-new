@@ -11,7 +11,16 @@
 
   window.Pages = window.Pages || {};
 
-  var filters = { search: '', status: 'aktif', department_id: '', page: 1, per_page: 25 };
+  var filters = {
+    id: '',
+    search: '',
+    status: 'aktif',
+    department_id: '',
+    page: 1,
+    per_page: 25,
+    sort_by: 'name',
+    sort_dir: 'asc',
+  };
   var rows = [];
   var meta = {};
   var stats = {};
@@ -51,6 +60,10 @@
       '<div class="card">' +
         '<div class="card-header">' +
           '<div class="toolbar" style="margin:0;flex:1">' +
+            '<div class="field" style="min-width:120px">' +
+              '<label>ID Karyawan</label>' +
+              '<input type="number" id="empId" min="1" step="1" placeholder="ID">' +
+            '</div>' +
             '<div class="field grow">' +
               '<label>Cari</label>' +
               '<input type="text" id="empSearch" placeholder="Nama, kode, PIN, atau email...">' +
@@ -66,6 +79,22 @@
                 '<option value="nonaktif">Nonaktif</option>' +
                 '<option value="resign">Resign</option>' +
                 '<option value="">Semua</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="field">' +
+              '<label>Urutkan PIN Mesin</label>' +
+              '<select id="empPinSort">' +
+                '<option value="">Urutan default</option>' +
+                '<option value="asc">PIN Mesin asc</option>' +
+                '<option value="desc">PIN Mesin desc</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="field">' +
+              '<label>Urutkan ID</label>' +
+              '<select id="empIdSort">' +
+                '<option value="">Urutan default</option>' +
+                '<option value="asc">ID asc</option>' +
+                '<option value="desc">ID desc</option>' +
               '</select>' +
             '</div>' +
             '<div class="field" style="min-width:auto">' +
@@ -111,6 +140,16 @@
   }
 
   function bind() {
+    var idInput = document.getElementById('empId');
+    if (idInput) {
+      idInput.value = filters.id || '';
+      idInput.addEventListener('change', function () {
+        filters.id = this.value.trim();
+        filters.page = 1;
+        load();
+      });
+    }
+
     var search = document.getElementById('empSearch');
     search.value = filters.search;
 
@@ -131,6 +170,38 @@
       load();
     });
 
+    var pinSort = document.getElementById('empPinSort');
+    var idSort = document.getElementById('empIdSort');
+
+    function syncSortControls() {
+      if (pinSort) pinSort.value = filters.sort_by === 'device_user_id' ? filters.sort_dir : '';
+      if (idSort) idSort.value = filters.sort_by === 'id' ? filters.sort_dir : '';
+    }
+
+    function applySort(sortBy, sortDir) {
+      filters.sort_by = sortBy;
+      filters.sort_dir = sortDir;
+      filters.page = 1;
+      syncSortControls();
+      load();
+    }
+
+    if (pinSort) {
+      syncSortControls();
+      pinSort.addEventListener('change', function () {
+        if (this.value === 'asc' || this.value === 'desc') applySort('device_user_id', this.value);
+        else applySort('name', 'asc');
+      });
+    }
+
+    if (idSort) {
+      syncSortControls();
+      idSort.addEventListener('change', function () {
+        if (this.value === 'asc' || this.value === 'desc') applySort('id', this.value);
+        else applySort('name', 'asc');
+      });
+    }
+
     document.getElementById('empDept').addEventListener('change', function () {
       filters.department_id = this.value;
       filters.page = 1;
@@ -138,6 +209,8 @@
     });
 
     document.getElementById('empFilter').addEventListener('click', function () {
+      var idInput = document.getElementById('empId');
+      filters.id = idInput ? idInput.value.trim() : '';
       filters.search = search.value.trim();
       filters.department_id = document.getElementById('empDept').value;
       filters.status = document.getElementById('empStatus').value;
