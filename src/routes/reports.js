@@ -118,8 +118,8 @@ router.get(
 );
 
 
-function buildReportOptions(req) {
-  const format = String(req.body?.format || req.query?.format || 'rekap_harian');
+function buildReportOptions(req, formatOverride) {
+  const format = String(formatOverride || req.body?.format || req.query?.format || 'rekap_harian');
   assertFormat(format);
   return {
     format,
@@ -149,6 +149,35 @@ router.post(
       serviceAccountJson: req.body?.service_account_json,
     });
     res.json({ ok: true, message: `Laporan berhasil disinkronkan ke Google Sheets (${result.reportRows} baris).`, data: result });
+  })
+);
+
+/**
+ * Sync multi-sheet: satu tab per jenis laporan di halaman Reports.
+ * Semua format memakai filter periode/unit kerja yang sama; format bulanan
+ * memakai `month`, format rentang memakai `from`/`to`.
+ */
+router.post(
+  '/sync/google-sheets/all',
+  auth.requirePermission('reports:export'),
+  wrap(async (req, res) => {
+    const reportList = [];
+    for (const format of reports.FORMATS) {
+      const { options } = buildReportOptions(req, format);
+      const report = await reports.build(format, options);
+      reportList.push({ report, sheetName: googleSheets.reportSheetName(format) });
+    }
+
+    const result = await googleSheets.syncReports(reportList, {
+      spreadsheetId: req.body?.spreadsheet_id,
+      serviceAccountJson: req.body?.service_account_json,
+      // Jangan pakai sheet_name tunggal; nama tab mengikuti jenis laporan.
+    });
+    res.json({
+      ok: true,
+      message: `Semua jenis laporan disinkronkan ke ${result.sheetNames.length} sheet (${result.reportRows} baris).`,
+      data: result,
+    });
   })
 );
 

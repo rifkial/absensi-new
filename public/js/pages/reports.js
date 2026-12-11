@@ -85,7 +85,7 @@
             '<button class="btn" id="repPreview">Tampilkan</button>' +
             '<button class="btn success" id="repExcel">&#11015; Excel</button>' +
             '<button class="btn" id="repCsv">&#11015; CSV</button>' +
-            '<button class="btn" id="repGSheet" style="background:#0f9d58;color:#fff;border-color:#0f9d58">Sync Google Sheet</button>' +
+            '<button class="btn" id="repGSheet" style="background:#0f9d58;color:#fff;border-color:#0f9d58">Sync Google Sheet Semua Jenis Laporan</button>' +
             '<button class="btn" id="repPrint">&#128424; Cetak</button>' +
           '</div>' +
         '</div>' +
@@ -469,18 +469,40 @@
   function syncGoogleSheet() {
     var f = readFilters();
     var btn = document.getElementById('repGSheet');
-    var payload = query(f);
-    // Jangan kirim pagination pratinjau; server akan sync seluruh data.
-    delete payload.page;
-    delete payload.per_page;
+
+    // Sync semua jenis laporan: kirim periode/filter, bukan hanya format aktif
+    // atau pagination pratinjau. Server membuat satu tab per jenis laporan.
+    var payload = {
+      month: f.month,
+      from: f.from,
+      to: f.to,
+    };
+    if (f._usesMonth) {
+      // Saat format bulanan aktif, samakan periode rentang untuk sheet rentang
+      // agar semua jenis laporan memakai bulan yang sama.
+      var month = f.month || App.today().slice(0, 7);
+      var parts = month.split('-').map(Number);
+      var lastDay = new Date(parts[0], parts[1], 0).getDate();
+      var pad = function (n) { return String(n).padStart(2, '0'); };
+      payload.month = month;
+      payload.from = month + '-01';
+      payload.to = month + '-' + pad(lastDay);
+    } else if (f.from) {
+      payload.month = String(f.from).slice(0, 7);
+    }
+
+    if (f.department_id) payload.department_id = f.department_id;
+    if (f.employee_id) payload.employee_id = f.employee_id;
+    if (f.device_id) payload.device_id = f.device_id;
+    if (f.status) payload.status = f.status;
 
     if (btn) { btn.disabled = true; btn.textContent = 'Menyinkronkan...'; }
-    App.toast('Mengirim laporan ke Google Sheet...', 'info');
+    App.toast('Mengirim semua jenis laporan ke Google Sheet...', 'info');
 
-    api.post('/reports/sync/google-sheets', payload)
+    api.post('/reports/sync/google-sheets/all', payload)
       .then(function (res) {
         var d = res.data || {};
-        App.toast(res.message || ('Berhasil sync ' + (d.reportRows || 0) + ' baris ke Google Sheet.'), 'success');
+        App.toast(res.message || ('Berhasil sync semua jenis laporan, ' + (d.reportRows || 0) + ' baris ke Google Sheet.'), 'success');
         if (d.spreadsheetId) {
           var url = 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(d.spreadsheetId) + '/edit';
           // Tampilkan toast lanjutan sederhana lewat console-safe link di message status.
@@ -491,7 +513,7 @@
         App.toast('Gagal sync Google Sheet: ' + err.message, 'error');
       })
       .finally(function () {
-        if (btn) { btn.disabled = false; btn.textContent = 'Sync Google Sheet'; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Sync Google Sheet Semua Jenis Laporan'; }
       });
   }
 })();

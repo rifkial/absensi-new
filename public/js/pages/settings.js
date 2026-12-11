@@ -615,7 +615,10 @@
             '<div class="field"><label>Status Sinkron Terakhir</label><input type="text" value="' + esc(lastAt) + '" disabled></div>' +
             '<div class="field"><label>Hasil Terakhir</label><input type="text" value="' + esc(lastStatus) + '" disabled></div>' +
           '</div>' +
-          '<div class="callout mt"><strong>Cara setup</strong>' +
+          '<div class="callout mt"><strong>Multi-sheet</strong>' +
+            '<strong>Sync Semua Jenis Laporan</strong> membuat satu tab per jenis laporan di halaman Laporan. ' +
+            'Tab yang belum ada dibuat otomatis; tab per jenis ini dipisah, bukan satu sheet besar.</div>' +
+        '<div class="callout mt"><strong>Cara setup</strong>' +
             '<ol style="margin:8px 0 0 18px">' +
               '<li>Buka Google Cloud Console, buat project (atau pakai yang ada).</li>' +
               '<li>Aktifkan <strong>Google Sheets API</strong>.</li>' +
@@ -626,6 +629,7 @@
           '</div>' +
           '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">' +
             '<button class="btn" id="gsTest" type="button">Tes Koneksi Google Sheet</button>' +
+            '<button class="btn primary" id="gsSyncAll" type="button">Sync Semua Jenis Laporan</button>' +
             '<button class="btn" id="gsOpenSheet" type="button">Buka Spreadsheet</button>' +
           '</div>' +
           '<div id="gsTestResult" class="small mt"></div>' +
@@ -657,6 +661,34 @@
           out.innerHTML = '<span class="badge failed">Gagal</span> ' + esc(err.message);
         })
         .finally(function () { testBtn.disabled = false; });
+    });
+
+    var syncAllBtn = document.getElementById('gsSyncAll');
+    if (syncAllBtn) syncAllBtn.addEventListener('click', function () {
+      var out = document.getElementById('gsTestResult');
+      var payload = {
+        spreadsheet_id: (document.getElementById('google_sheets_spreadsheet_id') || {}).value || '',
+        service_account_json: (document.getElementById('google_sheets_service_account_json') || {}).value || '',
+        // Periode default mengikuti halaman Laporan: bulan ini s/d hari ini.
+        month: (window.App.today ? App.today() : new Date().toISOString().slice(0, 10)).slice(0, 7),
+        from: window.App.startOfMonth ? App.startOfMonth() : (new Date().toISOString().slice(0, 7) + '-01'),
+        to: window.App.today ? App.today() : new Date().toISOString().slice(0, 10),
+      };
+      out.innerHTML = '<span class="spinner"></span> Menyinkronkan semua jenis laporan...';
+      syncAllBtn.disabled = true;
+      api.post('/reports/sync/google-sheets/all', payload)
+        .then(function (res) {
+          var d = res.data || {};
+          var names = d.sheetNames || [];
+          out.innerHTML = '<span class="badge success">OK</span> ' + esc(res.message || 'Multi-sheet berhasil disinkronkan.') +
+            (names.length
+              ? '<div class="small" style="margin-top:6px">Sheet: <strong>' + esc(names.join(', ')) + '</strong></div>'
+              : '');
+        })
+        .catch(function (err) {
+          out.innerHTML = '<span class="badge failed">Gagal</span> ' + esc(err.message);
+        })
+        .finally(function () { syncAllBtn.disabled = false; });
     });
 
     var openBtn = document.getElementById('gsOpenSheet');

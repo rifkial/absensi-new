@@ -193,6 +193,9 @@
   function renderShell() {
     var user = App.state.user || { full_name: 'Pengguna', username: '-', role: '-' };
 
+    document.body.classList.toggle('sidebar-collapsed', readSidebarCollapsed());
+    document.body.classList.remove('nav-open');
+
     var navHtml = activeNavSections().map(function (section) {
       var items = section.items.filter(function (item) {
         return !item.perm || App.can(item.perm);
@@ -237,7 +240,7 @@
         '<div class="main">' +
           '<header class="topbar">' +
             '<div class="row">' +
-              '<button type="button" class="nav-toggle" id="btnNavToggle" aria-label="Buka navigasi" aria-expanded="false">&#9776;</button>' +
+              '<button type="button" class="nav-toggle" id="btnNavToggle" aria-label="Sembunyikan navigasi" aria-expanded="true" aria-controls="appSidebar" title="Toggle sidebar">&#9776;</button>' +
               '<div>' +
                 '<h1 id="pageTitle">Dashboard</h1>' +
                 '<div class="topbar-sub" id="pageSub">Ringkasan absensi hari ini</div>' +
@@ -379,38 +382,85 @@
     refreshBadge();
   }
 
-  /** Drawer navigasi untuk layar kecil: hamburger + backdrop + tutup otomatis. */
+  var SIDEBAR_COLLAPSED_KEY = 'absensi_sidebar_collapsed';
+
+  function readSidebarCollapsed() {
+    try { return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'; } catch (_e) { return false; }
+  }
+
+  function writeSidebarCollapsed(collapsed) {
+    try { window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (_e) { /* abaikan */ }
+  }
+
+  function isDesktopNav() {
+    if (window.matchMedia) return !window.matchMedia('(max-width: 900px)').matches;
+    return (window.innerWidth || 1024) > 900;
+  }
+
+  /**
+   * Toggle sidebar.
+   * Desktop: sembunyikan/tampilkan sidebar + simpan preferensi.
+   * Mobile: drawer navigasi + backdrop + tutup otomatis.
+   */
   function setupMobileNav() {
     var toggle = document.getElementById('btnNavToggle');
     var backdrop = document.getElementById('navBackdrop');
     if (!toggle || !backdrop) return;
 
-    function setOpen(open) {
-      document.body.classList.toggle('nav-open', open);
-      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-      toggle.setAttribute('aria-label', open ? 'Tutup navigasi' : 'Buka navigasi');
+    function updateToggle() {
+      var currentToggle = document.getElementById('btnNavToggle');
+      if (!currentToggle) return;
+      var desktop = isDesktopNav();
+      var expanded = desktop
+        ? !document.body.classList.contains('sidebar-collapsed')
+        : document.body.classList.contains('nav-open');
+      currentToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      currentToggle.setAttribute('aria-label', expanded ? 'Sembunyikan navigasi' : 'Tampilkan navigasi');
+      currentToggle.setAttribute('title', expanded ? 'Sembunyikan sidebar' : 'Tampilkan sidebar');
     }
 
-    if (toggle._navBound) return;
-    toggle._navBound = true;
+    function setMobileOpen(open) {
+      document.body.classList.toggle('nav-open', open);
+      updateToggle();
+    }
+
+    function toggleSidebar() {
+      if (isDesktopNav()) {
+        var collapsed = document.body.classList.toggle('sidebar-collapsed');
+        writeSidebarCollapsed(collapsed);
+        updateToggle();
+      } else {
+        setMobileOpen(!document.body.classList.contains('nav-open'));
+      }
+    }
+
+    setMobileOpen(false);
+    updateToggle();
 
     toggle.addEventListener('click', function (ev) {
       ev.stopPropagation();
-      setOpen(!document.body.classList.contains('nav-open'));
+      toggleSidebar();
     });
 
     backdrop.addEventListener('click', function () {
-      setOpen(false);
+      setMobileOpen(false);
     });
+
+    if (document._absensiNavBound) {
+      return;
+    }
+    document._absensiNavBound = true;
 
     document.addEventListener('click', function (ev) {
       var link = ev.target.closest ? ev.target.closest('.sidebar-nav .nav-item') : null;
-      if (link) setOpen(false);
+      if (link) setMobileOpen(false);
     });
 
     document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape') setOpen(false);
+      if (ev.key === 'Escape') setMobileOpen(false);
     });
+
+    window.addEventListener('resize', updateToggle);
   }
 
   /** Dropdown profil: ganti password + keluar, digantungkan di tombol profil. */

@@ -180,6 +180,11 @@ function reportTitle(format) {
   return map[format] || format || 'Laporan Absensi';
 }
 
+/** Nama tab per jenis laporan untuk output multi-sheet. */
+function reportSheetName(format) {
+  return reportTitle(format);
+}
+
 async function ensureSheetExists(token, spreadsheetId, sheetName) {
   const meta = await sheetsFetch(token, `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties`);
   const sheets = ((meta.sheets || []).map((s) => s.properties || {}));
@@ -255,6 +260,58 @@ async function syncReport(report, options = {}) {
   return summary;
 }
 
+/**
+ * Sync multi-sheet: satu tab per jenis laporan, satu spreadsheet.
+ * `reportList` = [{ report, sheetName }]. Opsi spreadsheet/service account
+ * sama seperti syncReport; `sheetName` per laporan diisi caller.
+ */
+async function syncReports(reportList, options = {}) {
+  if (!Array.isArray(reportList) || reportList.length === 0) {
+    throw badRequest('Tidak ada jenis laporan untuk disinkronkan.');
+  }
+
+  const results = [];
+  for (const item of reportList) {
+    const report = item && item.report;
+    const sheetName = String((item && item.sheetName) || reportSheetName(report && report.format) || 'Laporan Absensi').trim();
+    const result = await syncReport(report || { format: '', rows: [], columns: [] }, {
+      ...options,
+      sheetName,
+    });
+    results.push(result);
+  }
+
+  const cfg = await getConfig();
+  const spreadsheetId = String(options.spreadsheetId || cfg.spreadsheetId || '').trim();
+  const totalReportRows = results.reduce((sum, r) => sum + Number(r.reportRows || 0), 0);
+  const totalUpdatedRows = results.reduce((sum, r) => sum + Number(r.updatedRows || 0), 0);
+  const sheetNames = results.map((r) => r.sheetName).filter(Boolean);
+  const reportFormats = results.map((r) => r.reportFormat).filter(Boolean);
+  const syncedAt = new Date().toISOString();
+
+  // Status akhir menimpa status per-sheet yang disimpan syncReport.
+  try {
+    await settingsService.updateMany({
+      google_sheets_last_sync_at: syncedAt,
+      google_sheets_last_status: `OK: ${sheetNames.length} sheet, ${totalReportRows} baris dari ${reportFormats.length} jenis laporan`,
+    });
+  } catch (_e) {
+    // Jangan gagalkan sync hanya karena status gagal disimpan.
+  }
+
+  return {
+    ok: true,
+    spreadsheetId,
+    sheetNames,
+    sheets: results,
+    reportFormats,
+    reportRows: totalReportRows,
+    updatedRows: totalUpdatedRows,
+    reportCount: results.length,
+    syncedAt,
+  };
+}
+
 async function testConnection(options = {}) {
   const cfg = await getConfig();
   const spreadsheetId = String(options.spreadsheetId || cfg.spreadsheetId || '').trim();
@@ -300,6 +357,8 @@ function maskConfig(cfg) {
 module.exports = {
   getConfig,
   syncReport,
+  syncReports,
   testConnection,
   maskConfig,
+  reportSheetName,
 };
