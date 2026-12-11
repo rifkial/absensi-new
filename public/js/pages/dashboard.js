@@ -448,16 +448,32 @@
 
     function doSyncAll() {
       if (!App.perm('devices:sync')) return;
+
+      // Ikutkan Fingerspot Cloud hanya bila integrasinya aktif di pengaturan.
+      api.get('/fingerspot-cloud/config')
+        .then(function (res) { return !!(res && res.data && res.data.enabled); })
+        .catch(function () { return false; })
+        .then(showSyncConfirm);
+    }
+
+    function showSyncConfirm(cloudEnabled) {
+      var cloudNote = cloudEnabled
+        ? '<div class="callout success mt small"><strong>Fingerspot Cloud aktif.</strong> ' +
+          'Log cloud juga akan ditarik lalu rekap absensi diperbarui.</div>'
+        : '';
+
       App.confirm({
         title: 'Sinkronisasi semua mesin',
         heading: 'Tarik log dari semua mesin?',
-        message: 'Semua perangkat aktif akan dibaca. Proses ini bisa memakan waktu beberapa detik per mesin.',
+        message: 'Semua perangkat aktif akan dibaca. Proses ini bisa memakan waktu beberapa detik per mesin.' +
+          (cloudEnabled ? ' Log Fingerspot Cloud juga ikut disinkronkan.' : ''),
+        extraHtml: cloudNote,
         confirmLabel: 'Mulai Sinkronisasi',
         onConfirm: function () {
           var btn = document.getElementById('btnSyncAll');
           if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Sync...'; }
 
-          api.post('/devices/sync-all', { regenerate_days: 2 })
+          api.post('/devices/sync-all', { regenerate_days: 2, include_cloud: cloudEnabled })
             .then(function (res) {
               App.toast(res.message || 'Sinkronisasi berjalan di background.', 'info');
               load();

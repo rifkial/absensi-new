@@ -670,6 +670,16 @@ td.mono {
   gap: 4px;
 }
 
+/* Field yang memang butuh satu baris penuh (textarea, checkbox, dsb). */
+.form-grid > .full {
+  grid-column: 1 / -1;
+}
+
+/* Google Sheets: dua kolom rapi, kolom penuh untuk JSON. */
+.gsheets-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .field label {
   font-size: 12.5px;
   font-weight: 600;
@@ -684,6 +694,7 @@ td.mono {
 .field select,
 .field textarea {
   padding: 7px 9px;
+  resize: vertical;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-size: 13.5px;
@@ -1225,7 +1236,8 @@ td.mono {
     display: inline-flex;
   }
 
-  .grid-2 {
+  .grid-2,
+  .gsheets-grid {
     grid-template-columns: 1fr;
   }
 

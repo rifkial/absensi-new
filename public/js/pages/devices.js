@@ -17,12 +17,21 @@
   var cloudCfg = null;
   var syncPollTimer = null;
 
+  var LOCAL_HISTORY_PER_PAGE = 20;
+  var CLOUD_HISTORY_PER_PAGE = 10;
+  var localHistoryPage = 1;
+  var cloudCommandPage = 1;
+  var cloudWebhookPage = 1;
+
   function stopSyncPoll() {
     if (syncPollTimer) { clearInterval(syncPollTimer); syncPollTimer = null; }
   }
 
   window.Pages.devices = function (root) {
     stopSyncPoll();
+    localHistoryPage = 1;
+    cloudCommandPage = 1;
+    cloudWebhookPage = 1;
     root.innerHTML =
       '<div id="devAlert"></div>' +
       '<div class="card"><div class="card-body" id="schedBar">' + App.loading('Memuat status auto-sync...') + '</div></div>' +
@@ -65,7 +74,7 @@
       '<div class="card">' +
         '<div class="card-header">' +
           '<div><h2 class="card-title">Riwayat Sinkronisasi Lokal</h2>' +
-          '<p class="card-subtitle">20 proses terakhir (perangkat lokal)</p></div>' +
+          '<p class="card-subtitle">Riwayat proses sinkronisasi perangkat lokal</p></div>' +
         '</div>' +
         '<div class="card-body tight" id="devHistory">' + App.loading('Memuat riwayat...') + '</div>' +
       '</div>';
@@ -142,11 +151,10 @@
         if (!document.getElementById('devTableLocal')) return null;
         paint();
         loadCloudHistory();
-        return api.get('/devices/history', { limit: 20 });
+        return loadLocalHistory();
       })
-      .then(function (res) {
-        if (!res || !document.getElementById('devHistory')) return;
-        paintHistory(res.data || []);
+      .then(function () {
+        if (!document.getElementById('devHistory')) return;
         resumeSyncPoll();
       })
       .catch(function (err) {
@@ -339,7 +347,43 @@
     return esc(v);
   }
 
-  function paintHistory(rows) {
+  function loadLocalHistory() {
+    var box = document.getElementById('devHistory');
+    if (!box) return Promise.resolve();
+    box.innerHTML = App.loading('Memuat riwayat...');
+    return api.get('/devices/history', { page: localHistoryPage, per_page: LOCAL_HISTORY_PER_PAGE })
+      .then(function (res) {
+        paintHistory((res && res.data) || [], (res && res.meta) || {});
+      })
+      .catch(function (err) {
+        box.innerHTML = '<div class="callout danger">Gagal memuat riwayat sinkronisasi: ' + esc(err.message) + '</div>';
+      });
+  }
+
+  /** Render kontrol pagination ke elemen target. */
+  function paintPager(id, meta, onChange) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    var m = meta || {};
+    var totalPages = Number(m.total_pages) || 0;
+    var page = Number(m.page) || 1;
+    if (totalPages <= 1) {
+      el.innerHTML = '';
+      return;
+    }
+    el.innerHTML = '<div class="pagination">' +
+      '<span>' + App.formatNumber(m.total || 0) + ' baris | Halaman ' + page + ' dari ' + totalPages + '</span>' +
+      '<button class="btn sm" data-pg="prev"' + (page <= 1 ? ' disabled' : '') + '>&laquo; Sebelumnya</button>' +
+      '<button class="btn sm" data-pg="next"' + (page >= totalPages ? ' disabled' : '') + '>Berikutnya &raquo;</button>' +
+    '</div>';
+    el.querySelectorAll('button[data-pg]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        onChange(page + (b.getAttribute('data-pg') === 'next' ? 1 : -1));
+      });
+    });
+  }
+
+  function paintHistory(rows, meta) {
     var box = document.getElementById('devHistory');
     var columns = [
       { key: 'started_at', label: 'Waktu', render: function (r) {
@@ -364,24 +408,38 @@
       } },
     ];
 
-    box.innerHTML = App.table(columns, rows, { empty: 'Belum ada riwayat sinkronisasi.', emptyIcon: '&#128340;' });
+    box.innerHTML =
+      App.table(columns, rows, { empty: 'Belum ada riwayat sinkronisasi.', emptyIcon: '&#128340;' }) +
+      '<div id="devHistoryPager"></div>';
+
+    paintPager('devHistoryPager', meta, function (nextPage) {
+      localHistoryPage = nextPage;
+      loadLocalHistory();
+    });
   }
 
   function loadCloudHistory() {
     var box = document.getElementById('cloudHistory');
     if (!box) return;
     box.innerHTML = App.loading('Memuat riwayat Fingerspot Cloud...');
-    api.get('/fingerspot-cloud/history', { limit: 30 }).then(function (res) {
+    api.get('/fingerspot-cloud/history', {
+      page: cloudCommandPage,
+      per_page: CLOUD_HISTORY_PER_PAGE,
+      webhook_page: cloudWebhookPage,
+      webhook_per_page: CLOUD_HISTORY_PER_PAGE,
+    }).then(function (res) {
       var data = (res && res.data) || {};
-      paintCloudHistory(data.commands || [], data.webhooks || []);
+      var meta = (res && res.meta) || {};
+      paintCloudHistory(data.commands || [], data.webhooks || [], meta);
     }).catch(function (err) {
       box.innerHTML = '<div class="callout danger">Gagal memuat riwayat cloud: ' + esc(err.message) + '</div>';
     });
   }
 
-  function paintCloudHistory(commands, webhooks) {
+  function paintCloudHistory(commands, webhooks, meta) {
     var box = document.getElementById('cloudHistory');
     if (!box) return;
+    var m = meta || {};
 
     var cmdCols = [
       { key: 'created_at', label: 'Waktu', render: function (r) { return '<div class="nowrap small">' + esc(App.fmtDateTime(r.created_at)) + '</div>'; } },
@@ -407,9 +465,20 @@
     box.innerHTML =
       '<h4 style="margin:0 0 8px">Perintah API (Request dari Aplikasi)</h4>' +
       App.table(cmdCols, commands, { empty: 'Belum ada riwayat perintah cloud.', emptyIcon: '&#9729;' }) +
+      '<div id="cloudCmdPager"></div>' +
       '<div class="divider" style="margin:14px 0"></div>' +
       '<h4 style="margin:0 0 8px">Webhook Callback (Respon/Event dari Fingerspot)</h4>' +
-      App.table(whCols, webhooks, { empty: 'Belum ada webhook callback tersimpan.', emptyIcon: '&#128225;' });
+      App.table(whCols, webhooks, { empty: 'Belum ada webhook callback tersimpan.', emptyIcon: '&#128225;' }) +
+      '<div id="cloudWhPager"></div>';
+
+    paintPager('cloudCmdPager', m.commands, function (nextPage) {
+      cloudCommandPage = nextPage;
+      loadCloudHistory();
+    });
+    paintPager('cloudWhPager', m.webhooks, function (nextPage) {
+      cloudWebhookPage = nextPage;
+      loadCloudHistory();
+    });
   }
 
   function protocolLabel(key) {

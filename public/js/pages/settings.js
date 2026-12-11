@@ -604,7 +604,7 @@
         '<div class="card-header"><div><h2 class="card-title">Sync Laporan ke Google Sheet</h2>' +
         '<p class="card-subtitle">Kirim data laporan ke Google Spreadsheet memakai Service Account (Google API account)</p></div></div>' +
         '<div class="card-body">' +
-          '<div class="form-grid">' +
+          '<div class="form-grid gsheets-grid">' +
             '<div class="field checkbox full"><input type="checkbox" id="google_sheets_enabled"' + (toBool(s.google_sheets_enabled) ? ' checked' : '') + '><label for="google_sheets_enabled">Aktifkan integrasi Google Sheets</label></div>' +
             field('Spreadsheet ID', 'google_sheets_spreadsheet_id', s.google_sheets_spreadsheet_id, 'text', 'contoh: 1AbCDefGhIjkLmNoPqRsTuVwXyZ', '', '', 'Ambil dari URL spreadsheet: https://docs.google.com/spreadsheets/d/<strong>SPREADSHEET_ID</strong>/edit') +
             field('Nama Sheet / Tab', 'google_sheets_sheet_name', s.google_sheets_sheet_name || 'Rekap Absensi', 'text', 'Rekap Absensi', '', '', 'Nama tab tujuan. Jika belum ada, tab akan dibuat otomatis.') +

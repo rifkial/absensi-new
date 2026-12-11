@@ -83,11 +83,13 @@ router.get(
   '/history',
   auth.requirePermission('devices:read'),
   wrap(async (req, res) => {
-    const rows = await devices.syncHistory({
+    const result = await devices.syncHistory({
       deviceId: req.query.device_id,
       limit: req.query.limit,
+      page: req.query.page,
+      perPage: req.query.per_page || req.query.perPage,
     });
-    res.json({ ok: true, data: rows });
+    res.json({ ok: true, ...result });
   })
 );
 
@@ -170,7 +172,10 @@ router.post(
       return res.status(202).json({ ok: true, queued: false, message: 'Sinkronisasi masih berjalan, coba lagi setelah selesai.', ...sync.status() });
     }
     runSyncBackground(() =>
-      sync.syncAll({ regenerateDays: req.body?.regenerate_days ?? 1 })
+      sync.syncAll({
+        regenerateDays: req.body?.regenerate_days ?? 1,
+        includeCloud: req.body?.include_cloud === true,
+      })
     );
     res.status(202).json({ ok: true, queued: true, message: 'Sinkronisasi berjalan di background.', ...sync.status() });
   })

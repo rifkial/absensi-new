@@ -541,34 +541,78 @@ async function saveWebhookLog({ cloudId, type, transId, payload, headers }) {
   }
 }
 
-async function listWebhookLogs({ cloudId = null, limit = 50 } = {}) {
-  const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+/** Normalisasi parameter halaman untuk log cloud. */
+function pageParams({ page = 1, perPage = null, limit = null } = {}) {
+  const currentPage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const rawPerPage = perPage ?? limit ?? 25;
+  const per_page = Math.min(200, Math.max(1, Number.parseInt(rawPerPage, 10) || 25));
+  return { page: currentPage, per_page, offset: (currentPage - 1) * per_page };
+}
+
+async function listWebhookLogs({ cloudId = null, limit = null, page = 1, perPage = null } = {}) {
+  const { page: currentPage, per_page, offset } = pageParams({ page, perPage, limit });
+  const params = [];
+  let where = '';
+  if (cloudId) {
+    where = 'WHERE cloud_id = ?';
+    params.push(String(cloudId));
+  }
   try {
-    if (cloudId) {
-      return await db.queryAll(
-        `SELECT * FROM fingerspot_cloud_webhooks WHERE cloud_id = ? ORDER BY id DESC LIMIT ${lim}`,
-        [String(cloudId)]
-      );
-    }
-    return await db.queryAll(`SELECT * FROM fingerspot_cloud_webhooks ORDER BY id DESC LIMIT ${lim}`);
+    const total = await db.queryScalar(
+      `SELECT COUNT(*) FROM fingerspot_cloud_webhooks ${where}`,
+      params
+    );
+    const rows = await db.queryAll(
+      `SELECT * FROM fingerspot_cloud_webhooks ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, per_page, offset]
+    );
+    return {
+      data: rows,
+      meta: {
+        total: Number(total || 0),
+        page: currentPage,
+        per_page,
+        total_pages: per_page > 0 ? Math.ceil(Number(total || 0) / per_page) : 0,
+      },
+    };
   } catch (err) {
-    if (err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146)) return [];
+    if (err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146)) {
+      return { data: [], meta: { total: 0, page: currentPage, per_page, total_pages: 0 } };
+    }
     throw err;
   }
 }
 
-async function listCommandLogs({ cloudId = null, limit = 50 } = {}) {
-  const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+async function listCommandLogs({ cloudId = null, limit = null, page = 1, perPage = null } = {}) {
+  const { page: currentPage, per_page, offset } = pageParams({ page, perPage, limit });
+  const params = [];
+  let where = '';
+  if (cloudId) {
+    where = 'WHERE cloud_id = ?';
+    params.push(String(cloudId));
+  }
   try {
-    if (cloudId) {
-      return await db.queryAll(
-        `SELECT * FROM fingerspot_cloud_command_logs WHERE cloud_id = ? ORDER BY id DESC LIMIT ${lim}`,
-        [String(cloudId)]
-      );
-    }
-    return await db.queryAll(`SELECT * FROM fingerspot_cloud_command_logs ORDER BY id DESC LIMIT ${lim}`);
+    const total = await db.queryScalar(
+      `SELECT COUNT(*) FROM fingerspot_cloud_command_logs ${where}`,
+      params
+    );
+    const rows = await db.queryAll(
+      `SELECT * FROM fingerspot_cloud_command_logs ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, per_page, offset]
+    );
+    return {
+      data: rows,
+      meta: {
+        total: Number(total || 0),
+        page: currentPage,
+        per_page,
+        total_pages: per_page > 0 ? Math.ceil(Number(total || 0) / per_page) : 0,
+      },
+    };
   } catch (err) {
-    if (err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146)) return [];
+    if (err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146)) {
+      return { data: [], meta: { total: 0, page: currentPage, per_page, total_pages: 0 } };
+    }
     throw err;
   }
 }

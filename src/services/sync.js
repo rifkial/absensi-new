@@ -5,6 +5,8 @@ const devicesService = require('./devices');
 const attendanceService = require('./attendance');
 const holidaysService = require('./holidays');
 const notify = require('./notify');
+const cloudService = require('./fingerspotCloud');
+const settingsService = require('./settings');
 const config = require('../config');
 const { addDays, today } = require('../utils/date');
 
@@ -47,11 +49,109 @@ function isDue(device, minIntervalMinutes) {
   return Date.now() - last.getTime() >= interval * 60 * 1000;
 }
 
+/** Cari Cloud ID default dari pengaturan, lalu dari perangkat cloud terdaftar. */
+async function resolveCloudId() {
+  const stored = await settingsService.getStoredMap();
+  const fromSettings = String(stored.fingerspot_cloud_cloud_id || '').trim();
+  if (fromSettings) return fromSettings;
+
+  const device = await db.queryOne(
+    `SELECT serial_number
+       FROM devices
+      WHERE protocol = 'fingerspot-cloud'
+        AND serial_number IS NOT NULL
+        AND TRIM(serial_number) <> ''
+      ORDER BY id ASC
+      LIMIT 1`
+  );
+  return String((device && device.serial_number) || '').trim();
+}
+
+/** Pecah rentang inklusif menjadi request maksimal 2 hari (batas API Fingerspot). */
+function dateWindows(startDate, endDate) {
+  const windows = [];
+  let cursor = startDate;
+  while (cursor <= endDate) {
+    const chunkEnd = addDays(cursor, 1);
+    const end = chunkEnd < endDate ? chunkEnd : endDate;
+    windows.push({ startDate: cursor, endDate: end });
+    cursor = addDays(end, 1);
+  }
+  return windows;
+}
+
+/**
+ * Sync log Fingerspot Cloud bila integrasinya aktif.
+ * Tidak pernah melempar error: kegagalan cloud tidak boleh membatalkan sync
+ * mesin lokal. Hasilnya dikembalikan sebagai ringkasan untuk status UI.
+ */
+async function syncFingerspotCloud({ regenerateDays = 1 } = {}) {
+  const cfg = await cloudService.getConfig();
+  if (!cfg.enabled) {
+    return { enabled: false, skipped: true, message: 'Integrasi Fingerspot Cloud tidak aktif.' };
+  }
+  if (!cfg.token) {
+    return { enabled: true, ok: false, message: 'Token Fingerspot Cloud belum diisi.' };
+  }
+
+  const cloudId = await resolveCloudId();
+  if (!cloudId) {
+    return { enabled: true, ok: false, message: 'Cloud ID / Serial Number Fingerspot Cloud belum diisi.' };
+  }
+
+  const days = Math.max(1, Math.min(60, Number(regenerateDays) || 1));
+  const endDate = today();
+  const startDate = addDays(endDate, -(days - 1));
+  const windows = dateWindows(startDate, endDate);
+
+  const total = {
+    enabled: true,
+    ok: true,
+    cloud_id: cloudId,
+    start_date: startDate,
+    end_date: endDate,
+    windows: windows.length,
+    fetched: 0,
+    inserted: 0,
+    duplicated: 0,
+    unmatched: 0,
+    affected_start: null,
+    affected_end: null,
+  };
+
+  try {
+    for (const window of windows) {
+      const result = await cloudService.importAttlogs({
+        cloudId,
+        startDate: window.startDate,
+        endDate: window.endDate,
+      });
+      total.fetched += Number(result.fetched || 0);
+      total.inserted += Number(result.inserted || 0);
+      total.duplicated += Number(result.duplicated || 0);
+      total.unmatched += Number(result.unmatched || 0);
+      if (result.affected_start && (!total.affected_start || result.affected_start < total.affected_start)) {
+        total.affected_start = result.affected_start;
+      }
+      if (result.affected_end && (!total.affected_end || result.affected_end > total.affected_end)) {
+        total.affected_end = result.affected_end;
+      }
+    }
+  } catch (err) {
+    total.ok = false;
+    total.message = err.message;
+    console.error('[sync] Sinkron Fingerspot Cloud gagal:', err.message);
+  }
+
+  return total;
+}
+
 /**
  * Jalankan satu siklus sinkronisasi penuh.
  * `options.only` = id perangkat tertentu (untuk tombol "Sinkron sekarang").
+ * `options.includeCloud` = ikutkan sync log Fingerspot Cloud bila aktif.
  */
-async function runCycle({ only = null, force = false, minIntervalMinutes = null, regenerateDays = 1 } = {}) {
+async function runCycle({ only = null, force = false, minIntervalMinutes = null, regenerateDays = 1, includeCloud = false } = {}) {
   if (running) {
     return { ok: false, message: 'Siklus sinkronisasi masih berjalan.', skipped: true };
   }
@@ -86,8 +186,14 @@ async function runCycle({ only = null, force = false, minIntervalMinutes = null,
       if (!deviceResult.ok) summary.failed += 1;
     }
 
+    // Sync log cloud setelah mesin lokal, lalu rekap sekali di akhir.
+    if (includeCloud) {
+      summary.cloud = await syncFingerspotCloud({ regenerateDays });
+    }
+
     // Rekap ulang setelah semua data masuk, supaya cukup satu kali tulis.
-    if (summary.inserted > 0 || only || force) {
+    const cloudInserted = Number(summary.cloud && summary.cloud.inserted) || 0;
+    if (summary.inserted > 0 || cloudInserted > 0 || only || force) {
       const days = Math.max(1, Math.min(60, Number(regenerateDays) || 1));
       const from = addDays(today(), -(days - 1));
       summary.regenerated = await attendanceService.generate({ from, to: today() });
@@ -127,9 +233,12 @@ async function runCycle({ only = null, force = false, minIntervalMinutes = null,
   const idle = summary.devices.length === 0 && summary.inserted === 0 && summary.failed === 0 && !summary.holidays;
   if (!idle) {
     const okCount = summary.devices.filter((d) => d.ok).length;
+    const cloudInfo = summary.cloud && summary.cloud.enabled
+      ? `, cloud ${summary.cloud.ok ? `${summary.cloud.inserted} log baru` : `gagal: ${summary.cloud.message}`}`
+      : '';
     console.log(
       `[sync] Siklus #${summary.cycle} selesai dalam ${summary.duration_ms}ms - ` +
-        `${okCount}/${summary.devices.length} perangkat OK, ${summary.inserted} log baru, ${summary.failed} gagal.`
+        `${okCount}/${summary.devices.length} perangkat OK, ${summary.inserted} log baru, ${summary.failed} gagal${cloudInfo}.`
     );
   }
 

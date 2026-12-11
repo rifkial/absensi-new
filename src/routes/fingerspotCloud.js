@@ -296,8 +296,13 @@ router.get(
   '/webhooks',
   auth.requirePermission('devices:read'),
   wrap(async (req, res) => {
-    const rows = await cloud.listWebhookLogs({ cloudId: req.query.cloud_id || null, limit: req.query.limit || 50 });
-    res.json({ ok: true, data: rows });
+    const result = await cloud.listWebhookLogs({
+      cloudId: req.query.cloud_id || null,
+      limit: req.query.limit,
+      page: req.query.page,
+      perPage: req.query.per_page || req.query.perPage,
+    });
+    res.json({ ok: true, data: result.data, meta: result.meta });
   })
 );
 
@@ -305,8 +310,13 @@ router.get(
   '/command-logs',
   auth.requirePermission('devices:read'),
   wrap(async (req, res) => {
-    const rows = await cloud.listCommandLogs({ cloudId: req.query.cloud_id || null, limit: req.query.limit || 50 });
-    res.json({ ok: true, data: rows });
+    const result = await cloud.listCommandLogs({
+      cloudId: req.query.cloud_id || null,
+      limit: req.query.limit,
+      page: req.query.page,
+      perPage: req.query.per_page || req.query.perPage,
+    });
+    res.json({ ok: true, data: result.data, meta: result.meta });
   })
 );
 
@@ -315,12 +325,25 @@ router.get(
   auth.requirePermission('devices:read'),
   wrap(async (req, res) => {
     const cloudId = req.query.cloud_id || null;
-    const limit = req.query.limit || 50;
     const [commands, webhooks] = await Promise.all([
-      cloud.listCommandLogs({ cloudId, limit }),
-      cloud.listWebhookLogs({ cloudId, limit }),
+      cloud.listCommandLogs({
+        cloudId,
+        limit: req.query.limit,
+        page: req.query.page,
+        perPage: req.query.per_page || req.query.perPage,
+      }),
+      cloud.listWebhookLogs({
+        cloudId,
+        limit: req.query.limit,
+        page: req.query.webhook_page || req.query.page,
+        perPage: req.query.webhook_per_page || req.query.per_page || req.query.perPage,
+      }),
     ]);
-    res.json({ ok: true, data: { commands, webhooks } });
+    res.json({
+      ok: true,
+      data: { commands: commands.data, webhooks: webhooks.data },
+      meta: { commands: commands.meta, webhooks: webhooks.meta },
+    });
   })
 );
 

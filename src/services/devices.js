@@ -317,24 +317,45 @@ async function syncOne(id) {
 }
 
 /** Riwayat sinkronisasi terakhir. */
-async function syncHistory({ deviceId = null, limit = 50 } = {}) {
+async function syncHistory({ deviceId = null, limit = null, page = 1, perPage = null } = {}) {
   const params = [];
   let where = '';
   if (deviceId) {
     where = 'WHERE s.device_id = ?';
     params.push(Number(deviceId));
   }
-  const max = Math.min(500, Math.max(1, Number(limit) || 50));
 
-  return db.queryAll(
+  const currentPage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const rawPerPage = perPage ?? limit ?? 20;
+  const per_page = Math.min(500, Math.max(1, Number.parseInt(rawPerPage, 10) || 20));
+  const offset = (currentPage - 1) * per_page;
+
+  const total = await db.queryScalar(
+    `SELECT COUNT(*)
+       FROM sync_logs s
+     ${where}`,
+    params
+  );
+
+  const rows = await db.queryAll(
     `SELECT s.*, d.name AS device_name, d.protocol
        FROM sync_logs s
        LEFT JOIN devices d ON d.id = s.device_id
      ${where}
       ORDER BY s.started_at DESC
-      LIMIT ${max}`,
-    params
+      LIMIT ? OFFSET ?`,
+    [...params, per_page, offset]
   );
+
+  return {
+    data: rows,
+    meta: {
+      total: Number(total || 0),
+      page: currentPage,
+      per_page,
+      total_pages: per_page > 0 ? Math.ceil(Number(total || 0) / per_page) : 0,
+    },
+  };
 }
 
 /** Daftar protokol yang didukung, untuk form perangkat. */
