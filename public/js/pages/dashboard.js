@@ -189,7 +189,7 @@
           '<div class="card">' +
             '<div class="card-header">' +
               '<div><h2 class="card-title">Scan Terbaru</h2>' +
-              '<p class="card-subtitle">12 pencatatan terakhir dari mesin</p></div>' +
+              '<p class="card-subtitle">12 pencatatan terakhir hari ini</p></div>' +
               '<a class="btn sm" href="#/attendance">Lihat Semua</a>' +
             '</div>' +
             '<div class="card-body tight">' +

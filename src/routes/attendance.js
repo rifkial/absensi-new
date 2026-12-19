@@ -56,8 +56,11 @@ router.get(
          FROM attendance_logs l
          LEFT JOIN employees e ON e.id = l.employee_id
          LEFT JOIN devices d ON d.id = l.device_id
+        WHERE l.log_date = ?
+          AND (l.employee_id IS NULL OR e.status = 'aktif')
         ORDER BY l.id DESC
-        LIMIT 12`
+        LIMIT 12`,
+      [to]
     );
 
     res.json({
