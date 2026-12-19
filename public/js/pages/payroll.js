@@ -305,7 +305,12 @@
         '<div class="mt">' + summaryBar + '</div>' +
       '</div></div>';
 
+    var pickedWa = {};
     var columns = [
+      { key: 'select', headerHtml: '<input type="checkbox" id="pyPickAll" title="Pilih semua" style="width:16px;height:16px;cursor:pointer">', label: '', width: '44px', render: function (r) {
+        var checked = pickedWa[r.id] ? ' checked' : '';
+        return '<input type="checkbox" class="pyItemPick" value="' + r.id + '"' + checked + ' style="width:16px;height:16px;cursor:pointer">';
+      } },
       { key: 'employee_name', label: 'Karyawan', render: function (r) {
         return '<strong>' + esc(r.employee_name) + '</strong><div class="small faint mono">' + esc(r.employee_code) + ' · ' + esc(r.position_name || '-') + '</div>';
       } },
@@ -314,15 +319,20 @@
       { key: 'total_earning', label: 'Penghasilan', align: 'right', render: function (r) { return fmtIdr(r.total_earning); } },
       { key: 'total_deduction', label: 'Potongan', align: 'right', render: function (r) { return fmtIdr(r.total_deduction); } },
       { key: 'net_salary', label: 'Gaji Bersih', align: 'right', render: function (r) { return '<strong>' + fmtIdr(r.net_salary) + '</strong>'; } },
-      { key: 'aksi', label: '', width: '160px', render: function (r) {
+      { key: 'aksi', label: '', width: '260px', render: function (r) {
         return '<div class="btn-group"><button class="btn sm" data-slip="' + r.id + '">Slip</button>' +
+          '<button class="btn sm" data-slip-pdf="' + r.id + '" title="Unduh slip PDF">PDF</button>' +
+          '<button class="btn sm" data-slip-wa="' + r.id + '" title="Bagikan slip PDF ke WhatsApp">WhatsApp</button>' +
           (draft && canWrite ? '<button class="btn sm primary" data-corr="' + r.id + '">Koreksi</button>' : '') + '</div>';
       } },
     ];
 
     body().innerHTML = head + '<div class="card"><div class="card-header"><div><h2 class="card-title">Rincian Perhitungan</h2>' +
       '<p class="card-subtitle">Angka absensi diambil dari modul absensi. Gaji bersih = total penghasilan - total potongan.</p></div>' +
-      '<div class="field" style="min-width:220px;margin:0"><input type="text" id="pyItemSearch" placeholder="Cari nama / NIK..."></div></div>' +
+      '<div class="row" style="gap:8px;align-items:flex-end">' +
+        '<div class="field" style="min-width:220px;margin:0"><input type="text" id="pyItemSearch" placeholder="Cari nama / NIK..."></div>' +
+        '<button class="btn success" id="pyWaBroadcast">Kirim WA Terpilih</button>' +
+      '</div></div>' +
       '<div class="card-body tight" id="pyItems">' + App.table(columns, items, { empty: 'Belum ada item. Klik "Hitung Payroll".', emptyIcon: '&#129534;' }) + '</div></div>';
 
     var searchEl = document.getElementById('pyItemSearch');
@@ -337,15 +347,70 @@
       });
     }
 
+    function getSelectedItemIds() {
+      // sumber utama: pickedWa (tetap tersimpan walau tabel di-filter)
+      return Object.keys(pickedWa).map(function (k) { return Number(k); })
+        .filter(function (n) { return Number.isFinite(n) && n > 0; });
+    }
+
+    function syncPickAll() {
+      var all = body().querySelector('#pyPickAll');
+      var cbs = Array.prototype.slice.call(body().querySelectorAll('.pyItemPick'));
+      if (!all) return;
+      if (cbs.length === 0) {
+        all.checked = false;
+        all.indeterminate = false;
+        all.disabled = true;
+        return;
+      }
+      all.disabled = false;
+      var checkedVisible = cbs.filter(function (cb) { return cb.checked; }).length;
+      all.checked = checkedVisible === cbs.length;
+      all.indeterminate = checkedVisible > 0 && checkedVisible < cbs.length;
+      var totalSelected = Object.keys(pickedWa).length;
+      var btn = document.getElementById('pyWaBroadcast');
+      if (btn) btn.textContent = totalSelected > 0 ? ('Kirim WA Terpilih (' + totalSelected + ')') : 'Kirim WA Terpilih';
+    }
+
     function wireItemButtons() {
       body().querySelectorAll('button[data-slip]').forEach(function (b) {
         b.addEventListener('click', function () { showSlip(Number(b.getAttribute('data-slip'))); });
       });
+      body().querySelectorAll('button[data-slip-pdf]').forEach(function (b) {
+        b.addEventListener('click', function () { downloadSlipPdf(Number(b.getAttribute('data-slip-pdf'))); });
+      });
+      body().querySelectorAll('button[data-slip-wa]').forEach(function (b) {
+        b.addEventListener('click', function () { shareSlipWhatsApp(Number(b.getAttribute('data-slip-wa')), b); });
+      });
       body().querySelectorAll('button[data-corr]').forEach(function (b) {
         b.addEventListener('click', function () { openCorrection(Number(b.getAttribute('data-corr'))); });
       });
+      var pickAll = body().querySelector('#pyPickAll');
+      if (pickAll) {
+        pickAll.addEventListener('change', function () {
+          var on = this.checked;
+          body().querySelectorAll('.pyItemPick').forEach(function (cb) {
+            cb.checked = on;
+            var id = Number(cb.value);
+            if (on) pickedWa[id] = true;
+            else delete pickedWa[id];
+          });
+          syncPickAll();
+        });
+      }
+      body().querySelectorAll('.pyItemPick').forEach(function (cb) {
+        cb.addEventListener('change', function () {
+          var id = Number(this.value);
+          if (this.checked) pickedWa[id] = true;
+          else delete pickedWa[id];
+          syncPickAll();
+        });
+      });
+      syncPickAll();
     }
     wireItemButtons();
+
+    bind('pyWaBroadcast', function () { broadcastSlipWhatsApp(); });
 
     bind('pyCalc', function () { calcPeriod(period); });
     bind('pyApprove', function () { simplePeriodAction('approve', period, 'Sahkan & kunci periode ini? Setelah disahkan, perhitungan tidak bisa diubah tanpa membuka kunci.'); });
@@ -454,6 +519,121 @@
         App.toast('Berkas diunduh.', 'success');
       })
       .catch(function (err) { App.toast('Gagal mengunduh: ' + err.message, 'error'); });
+  }
+
+  function normalizeWaPhone(phone) {
+    var digits = String(phone || '').replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.charAt(0) === '0') digits = '62' + digits.slice(1);
+    if (digits.charAt(0) === '8') digits = '62' + digits;
+    return digits;
+  }
+
+  function slipWaMessage(slip) {
+    return 'Halo ' + (slip.employee.name || 'Bapak/Ibu') + ',\n' +
+      'Berikut slip gaji Anda periode ' + (slip.period.label || '-') + '.\n' +
+      'Gaji bersih: ' + fmtIdr(slip.totals.net_salary) + '.\n' +
+      'Terima kasih.';
+  }
+
+  function downloadSlipPdf(itemId) {
+    api.download('/payroll/items/' + itemId + '/slip/pdf')
+      .then(function (res) {
+        var url = URL.createObjectURL(res.blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = res.filename || 'slip-gaji.pdf';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+        App.toast('Slip PDF diunduh.', 'success');
+      })
+      .catch(function (err) { App.toast('Gagal mengunduh PDF: ' + err.message, 'error'); });
+  }
+
+  function shareSlipWhatsApp(itemId, btn) {
+    var original = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Mengirim...'; }
+
+    api.get('/payroll/items/' + itemId + '/slip')
+      .then(function (res) {
+        var slip = res.data;
+        var phone = normalizeWaPhone(slip.employee.phone);
+        if (!phone) {
+          App.toast('Nomor HP karyawan belum diisi. Isi dulu di data karyawan.', 'error');
+          return;
+        }
+        if (!window.confirm('Kirim slip gaji PDF langsung ke WhatsApp ' + slip.employee.name + ' (' + phone + ')?')) {
+          return;
+        }
+        return api.post('/payroll/items/' + itemId + '/slip/send-whatsapp', { target: phone })
+          .then(function (r2) {
+            App.toast(r2.message || 'Slip PDF dikirim ke WhatsApp.', 'success');
+          });
+      })
+      .catch(function (err) {
+        App.toast('Gagal mengirim WhatsApp: ' + (err && err.message ? err.message : err), 'error');
+      })
+      .finally(function () {
+        if (btn) { btn.disabled = false; btn.textContent = original || 'WhatsApp'; }
+      });
+  }
+
+  function broadcastSlipWhatsApp() {
+    var ids = getSelectedItemIds();
+    if (ids.length === 0) {
+      App.toast('Pilih minimal satu karyawan untuk kirim WhatsApp.', 'error');
+      return;
+    }
+    var btn = document.getElementById('pyWaBroadcast');
+    var original = btn ? btn.textContent : '';
+    if (!window.confirm('Kirim slip gaji PDF ke ' + ids.length + ' karyawan terpilih via WhatsApp? Pesan akan dikirim satu per satu.')) {
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Menyiapkan...'; }
+
+    var ok = 0;
+    var failed = [];
+    var skipped = [];
+
+    function sendOne(index) {
+      if (index >= ids.length) {
+        if (btn) { btn.disabled = false; btn.textContent = original || 'Kirim WA Terpilih'; }
+        var msg = 'Broadcast WA selesai. Berhasil: ' + ok + ', gagal: ' + failed.length + ', dilewati (tanpa nomor): ' + skipped.length + '.';
+        if (failed.length || skipped.length) {
+          var detail = '';
+          if (skipped.length) detail += '\nDilewati: ' + skipped.slice(0, 5).join(', ') + (skipped.length > 5 ? ' ...' : '');
+          if (failed.length) detail += '\nGagal: ' + failed.slice(0, 5).join(', ') + (failed.length > 5 ? ' ...' : '');
+          App.toast(msg, failed.length ? 'error' : 'success');
+          console.warn('[payroll-wa-broadcast]' + detail);
+        } else {
+          App.toast(msg, 'success');
+        }
+        return;
+      }
+      var itemId = ids[index];
+      if (btn) btn.textContent = 'Mengirim ' + (index + 1) + '/' + ids.length + '...';
+      api.get('/payroll/items/' + itemId + '/slip')
+        .then(function (res) {
+          var slip = res.data;
+          var phone = normalizeWaPhone(slip.employee.phone);
+          var name = (slip.employee && slip.employee.name) || ('ID ' + itemId);
+          if (!phone) {
+            skipped.push(name);
+            return;
+          }
+          return api.post('/payroll/items/' + itemId + '/slip/send-whatsapp', { target: phone })
+            .then(function () { ok += 1; })
+            .catch(function (err) {
+              failed.push(name + ' (' + (err && err.message ? err.message : 'gagal') + ')');
+            });
+        })
+        .catch(function (err) {
+          failed.push('ID ' + itemId + ' (' + (err && err.message ? err.message : 'gagal') + ')');
+        })
+        .then(function () { sendOne(index + 1); });
+    }
+
+    sendOne(0);
   }
 
   // --------------------------------------------------- Koreksi item

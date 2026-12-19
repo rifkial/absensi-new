@@ -158,7 +158,7 @@ async function drainQueue() {
           await sleep(gap - sinceLast);
           continue;
         }
-        const result = await sendNow(job.target, job.message);
+        const result = await sendNow(job.target, job.message, job.media || null);
         lastSentAt = Date.now();
         pruneMinuteMarks(lastSentAt);
         sentAtMinute.push(lastSentAt);
@@ -175,9 +175,9 @@ async function drainQueue() {
   }
 }
 
-function enqueueSend(target, message) {
+function enqueueSend(target, message, media = null) {
   return new Promise((resolve, reject) => {
-    queue.push({ target, message, resolve, reject, enqueuedAt: Date.now() });
+    queue.push({ target, message, media, resolve, reject, enqueuedAt: Date.now() });
     drainQueue();
   });
 }
@@ -319,30 +319,122 @@ async function status() {
   };
 }
 
-async function sendNow(target, message) {
+async function sendNow(target, message, media = null) {
   const text = String(message || '').trim();
-  if (!text) return { ok: false, error: 'Pesan kosong.' };
-  const to = normalizeTarget(target);
-  if (!to) return { ok: false, error: 'Nomor tujuan tidak valid. Pakai format 62812xxxxxxx.' };
+  const normalized = normalizeTarget(target);
+  if (!normalized) return { ok: false, error: 'Nomor tujuan tidak valid. Pakai format 62812xxxxxxx.' };
   if (!client || state.state !== 'ready') {
     return { ok: false, error: 'WhatsApp nomor sendiri belum terhubung. Scan QR di Pengaturan dulu.' };
   }
+
+  const digits = normalized.replace(/@c\.us$/, '');
+
+  const errText = (err) => {
+    if (!err) return 'unknown error';
+    const msg = err.message ? String(err.message) : String(err);
+    // whatsapp-web.js kadang melempar string/objek minified ("r")
+    return msg && msg !== '[object Object]' ? msg : String(err);
+  };
+
+  const buildPayload = () => {
+    // Hindari opsi yang tidak didukung di beberapa versi WA Web/wwebjs.
+    const options = {};
+    if (media && media.data) {
+      const { MessageMedia } = require('whatsapp-web.js');
+      const data = Buffer.isBuffer(media.data) ? media.data.toString('base64') : String(media.data);
+      const filename = media.filename || 'file';
+      const mimetype = media.mimetype || 'application/octet-stream';
+      let payload;
+      // Coba buat dari file temp (lebih stabil untuk dokumen di beberapa versi wwebjs).
+      let tmpPath = null;
+      try {
+        const os = require('node:os');
+        const path = require('node:path');
+        const fs = require('node:fs');
+        tmpPath = path.join(os.tmpdir(), `wa-${Date.now()}-${Math.random().toString(16).slice(2)}-${filename}`.replace(/[^a-zA-Z0-9._-]/g, '_'));
+        fs.writeFileSync(tmpPath, Buffer.isBuffer(media.data) ? media.data : Buffer.from(String(media.data), 'base64'));
+        payload = MessageMedia.fromFilePath(tmpPath);
+        payload.filename = filename;
+        payload.mimetype = mimetype;
+      } catch (_e) {
+        payload = new MessageMedia(mimetype, data, filename);
+      } finally {
+        if (tmpPath) {
+          try { require('node:fs').unlinkSync(tmpPath); } catch (_e) {}
+        }
+      }
+      if (text) options.caption = text;
+      options.sendMediaAsDocument = true;
+      return { payload, options };
+    }
+    return { payload: text, options };
+  };
+
+  if (!media && !text) return { ok: false, error: 'Pesan kosong.' };
+
+  const errors = [];
+
+  // Resolve number id dulu (kalau tersedia) untuk mendapatkan chatId yang valid.
+  let chatId = normalized;
   try {
-    const result = await client.sendMessage(to, text);
+    if (typeof client.getNumberId === 'function') {
+      const numberId = await client.getNumberId(digits);
+      if (numberId === null) {
+        return { ok: false, error: `Nomor ${String(target).trim()} tidak terdaftar di WhatsApp.` };
+      }
+      if (numberId && numberId._serialized) chatId = numberId._serialized;
+    }
+  } catch (resolveErr) {
+    errors.push(`getNumberId: ${errText(resolveErr)}`);
+    chatId = normalized;
+  }
+
+  // 1) Coba kirim langsung ke chatId.
+  try {
+    const { payload, options } = buildPayload();
+    const result = await client.sendMessage(chatId, payload, options);
     return { ok: true, messageId: result?.id?._serialized || null };
   } catch (err) {
-    setState({ lastError: err.message });
-    return { ok: false, error: err.message };
+    errors.push(`sendMessage: ${errText(err)}`);
   }
+
+  // 2) Coba via chat object.
+  try {
+    const chat = await client.getChatById(chatId);
+    const { payload, options } = buildPayload();
+    const result = await chat.sendMessage(payload, options);
+    return { ok: true, messageId: result?.id?._serialized || null };
+  } catch (err) {
+    errors.push(`chat.sendMessage: ${errText(err)}`);
+  }
+
+  // 3) Coba kirim nomor @c.us mentah (kadang getNumberId/chatId bikin masalah di WA Web baru).
+  if (chatId !== normalized) {
+    try {
+      const { payload, options } = buildPayload();
+      const result = await client.sendMessage(normalized, payload, options);
+      return { ok: true, messageId: result?.id?._serialized || null };
+    } catch (err) {
+      errors.push(`sendMessage(raw): ${errText(err)}`);
+    }
+  }
+
+  const detail = errors.filter(Boolean).join(' | ');
+  const msg = detail
+    ? `Gagal kirim file PDF ke WhatsApp: ${detail}. Pastikan WhatsApp terhubung (ready), lalu coba restart server/session WA. Jika masih gagal, update package whatsapp-web.js.`
+    : 'Gagal mengirim file PDF ke WhatsApp.';
+  console.warn('[whatsapp-self] sendNow gagal:', detail);
+  setState({ lastError: msg });
+  return { ok: false, error: msg, detail: errors };
 }
 
 /** Semua kirim lewat antrean anti-banned (FIFO + jeda + batas laju). */
-async function send({ target, message }) {
+async function send({ target, message, media = null }) {
   const cfg = await currentConfig();
   if (!cfg.enabled) return { ok: false, skipped: true, reason: 'WhatsApp tidak diaktifkan.' };
   if (cfg.provider !== 'self') return { ok: false, skipped: true, reason: "Provider bukan 'self'." };
   try {
-    const result = await enqueueSend(target, message);
+    const result = await enqueueSend(target, message, media);
     if (result?.ok) result.queuedMs = undefined;
     return result;
   } catch (err) {

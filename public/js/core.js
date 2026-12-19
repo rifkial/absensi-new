@@ -401,7 +401,8 @@ belum: 'Belum Absen',
           return res.json().then(function (body) {
             if (!res.ok || body.ok === false) {
               var err = (body && body.error) || {};
-              throw new ApiError(err.message || 'Permintaan gagal (' + res.status + ').', res.status, err.details);
+              var msg = err.message || (body && body.message) || 'Permintaan gagal (' + res.status + ').';
+              throw new ApiError(msg, res.status, err.details || body.details || (body && body.result));
             }
             return body;
           });
@@ -648,8 +649,9 @@ belum: 'Belum Absen',
     }
 
     var head = columns.map(function (c) {
+      var label = c.headerHtml != null ? c.headerHtml : escapeHtml(c.label || '');
       return '<th' + (c.align === 'right' ? ' class="num"' : '') +
-        (c.width ? ' style="width:' + c.width + '"' : '') + '>' + escapeHtml(c.label) + '</th>';
+        (c.width ? ' style="width:' + c.width + '"' : '') + '>' + label + '</th>';
     }).join('');
 
     var body = list.map(function (row, index) {

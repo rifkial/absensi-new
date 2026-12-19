@@ -8,6 +8,7 @@ const { badRequest } = require('../utils/errors');
 const db = require('../db/pool');
 const audit = require('../services/audit');
 const payroll = require('../services/payroll');
+const notify = require('../services/notify');
 
 const router = express.Router();
 
@@ -394,6 +395,70 @@ router.get(
   auth.requirePermission('payroll:read'),
   wrap(async (req, res) => {
     res.json({ ok: true, data: await payroll.buildSlip(Number(req.params.id)) });
+  })
+);
+
+/** Slip gaji PDF (untuk unduh/share). */
+router.get(
+  '/items/:id/slip/pdf',
+  auth.requirePermission('payroll:read'),
+  wrap(async (req, res) => {
+    const slip = await payroll.buildSlip(Number(req.params.id));
+    const pdf = await payroll.renderSlipPdf(slip);
+    const safe = (v) => String(v || '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase();
+    const name = `slip-gaji-${safe(slip.employee.employee_code || slip.employee.name || 'karyawan')}-${safe(slip.period.label || 'periode')}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.send(pdf);
+  })
+);
+
+/** Kirim slip gaji PDF langsung ke WhatsApp (file multipart/media). */
+router.post(
+  '/items/:id/slip/send-whatsapp',
+  auth.requirePermission('payroll:write'),
+  wrap(async (req, res) => {
+    const slip = await payroll.buildSlip(Number(req.params.id));
+    const target = String((req.body && req.body.target) || slip.employee.phone || '').trim();
+    if (!target) {
+      throw badRequest('Nomor WhatsApp karyawan belum diisi. Isi nomor HP karyawan dulu, atau kirim dengan field target.');
+    }
+
+    const pdf = await payroll.renderSlipPdf(slip);
+    const safe = (v) => String(v || '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase();
+    const filename = `slip-gaji-${safe(slip.employee.employee_code || slip.employee.name || 'karyawan')}-${safe(slip.period.label || 'periode')}.pdf`;
+    const message =
+      `Halo ${slip.employee.name || 'Bapak/Ibu'},\n` +
+      `Berikut slip gaji Anda periode ${slip.period.label || '-'}.\n` +
+      `Gaji bersih: ${payroll.formatIdr(slip.totals.net_salary)}.\n` +
+      `Terima kasih.`;
+
+    const result = await notify.sendWhatsApp({
+      target,
+      message,
+      useDefaultTarget: false, // kirim hanya ke nomor karyawan yang dipilih
+      media: {
+        data: pdf,
+        filename,
+        mimetype: 'application/pdf',
+      },
+    });
+
+    if (!result.ok) {
+      const reason = result.error || result.reason || 'Gagal mengirim WhatsApp.';
+      throw badRequest(reason, result);
+    }
+
+    await audit.record({
+      userId: req.user.id,
+      ip: auditIp(req),
+      action: 'payroll.slip_whatsapp',
+      entity: 'payroll_items',
+      entityId: Number(req.params.id),
+      detail: { target, employee_code: slip.employee.employee_code, period: slip.period.label },
+    });
+
+    res.json({ ok: true, message: `Slip PDF dikirim ke WhatsApp ${target}.`, result });
   })
 );
 

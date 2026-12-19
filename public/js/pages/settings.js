@@ -370,17 +370,24 @@
         title: 'Pilih Nomor Karyawan',
         bodyHtml:
           '<div class="field"><label>Cari</label><input type="text" id="waEmpSearch" placeholder="Nama / kode..."></div>' +
-          '<div id="waEmpList">' + App.loading('Memuat karyawan...') + '</div>',
+          '<label style="display:flex;gap:10px;padding:6px 2px;align-items:center;cursor:pointer;border-bottom:1px solid var(--line,#e5e7eb);margin-bottom:6px">' +
+            '<input type="checkbox" id="waEmpAll" style="width:16px;height:16px;flex:0 0 auto;cursor:pointer">' +
+            '<span style="font-weight:600">Pilih semua</span>' +
+            '<span class="faint small" id="waEmpCount"></span>' +
+          '</label>' +
+          '<div id="waEmpList" style="max-height:50vh;overflow:auto;padding-right:4px">' + App.loading('Memuat karyawan...') + '</div>',
         actions: [
           { label: 'Batal' },
           { label: 'Pakai Nomor Ini', className: 'primary', value: 'use' },
         ],
         onAction: function (value, el) {
           if (value !== 'use') return true;
-          el.querySelectorAll('.waEmp:checked').forEach(function (cb) {
-            if (cb.value) picked[cb.value] = true;
+          // Sinkronkan pilihan yang sedang tampil (sumber utama: picked)
+          el.querySelectorAll('.waEmp').forEach(function (cb) {
+            if (cb.checked) picked[cb.value] = true;
+            else delete picked[cb.value];
           });
-          var merged = Object.keys(picked).join(', ');
+          var merged = Object.keys(picked).filter(Boolean).join(', ');
           if (targetInput) targetInput.value = merged;
           if (!App.can('settings:write')) {
             App.toast(Object.keys(picked).length + ' nomor dipilih. Klik Simpan butuh admin.', 'warning');
@@ -394,31 +401,93 @@
         onMount: function (el) {
           var list = [];
           var box = el.querySelector('#waEmpList');
+          function syncSelectAll() {
+            var all = el.querySelector('#waEmpAll');
+            var count = el.querySelector('#waEmpCount');
+            var cbs = Array.prototype.slice.call(box.querySelectorAll('.waEmp:not(:disabled)'));
+            var checked = cbs.filter(function (cb) { return cb.checked; }).length;
+            if (count) count.textContent = checked ? ('(' + checked + ' dipilih)') : '';
+            if (!all) return;
+            if (cbs.length === 0) {
+              all.checked = false;
+              all.indeterminate = false;
+              all.disabled = true;
+              return;
+            }
+            all.disabled = false;
+            all.checked = checked === cbs.length;
+            all.indeterminate = checked > 0 && checked < cbs.length;
+          }
+
           function paint(filter) {
             var q = String(filter || '').toLowerCase();
             var show = list.filter(function (e) {
               if (!q) return true;
-              return (e.name + ' ' + e.employee_code).toLowerCase().indexOf(q) >= 0;
+              return (e.name + ' ' + e.employee_code + ' ' + (e.phone || '')).toLowerCase().indexOf(q) >= 0;
             });
             box.innerHTML = show.length === 0
-              ? '<div class="empty-state">Tidak ada karyawan cocok / bernomor HP.</div>'
+              ? '<div class="empty-state">Tidak ada karyawan aktif yang cocok.</div>'
               : show.map(function (e) {
-                  var checked = picked[e.phone] ? ' checked' : '';
-                  return '<label class="row" style="gap:8px;padding:4px 0">' +
-                    '<input type="checkbox" class="waEmp" value="' + esc(e.phone) + '"' + checked + '>' +
-                    '<span>' + esc(e.employee_code + ' - ' + e.name) + ' <span class="faint">' + esc(e.phone) + '</span></span>' +
+                  var phone = String(e.phone || '').trim();
+                  var hasPhone = !!phone;
+                  var checked = hasPhone && picked[phone] ? ' checked' : '';
+                  var disabled = hasPhone ? '' : ' disabled';
+                  return '<label style="display:flex;gap:10px;padding:6px 2px;align-items:center;' + (hasPhone ? 'cursor:pointer' : 'opacity:.6;cursor:not-allowed') + '">' +
+                    '<input type="checkbox" class="waEmp" value="' + esc(phone) + '"' + checked + disabled + ' style="width:16px;height:16px;flex:0 0 auto;' + (hasPhone ? 'cursor:pointer' : '') + '">' +
+                    '<span style="line-height:1.35">' + esc((e.employee_code || '-') + ' - ' + (e.name || '-')) +
+                    ' <span class="faint">' + (hasPhone ? esc(phone) : '(belum ada nomor HP)') + '</span></span>' +
                   '</label>';
                 }).join('');
+            box.querySelectorAll('.waEmp').forEach(function (cb) {
+              cb.addEventListener('change', function () {
+                if (!this.value) return;
+                if (this.checked) picked[this.value] = true;
+                else delete picked[this.value];
+                syncSelectAll();
+              });
+            });
+            syncSelectAll();
           }
           el.querySelector('#waEmpSearch').addEventListener('input', function () { paint(this.value); });
+          var allCb = el.querySelector('#waEmpAll');
+          if (allCb) {
+            allCb.addEventListener('change', function () {
+              var on = this.checked;
+              box.querySelectorAll('.waEmp:not(:disabled)').forEach(function (cb) {
+                cb.checked = on;
+                if (cb.value) {
+                  if (on) picked[cb.value] = true;
+                  else delete picked[cb.value];
+                }
+              });
+              syncSelectAll();
+            });
+          }
           api.get('/employees/options/list')
             .then(function (res) {
-              var rows = res.data || [];
-              if (rows.length > 0 && !rows[0].phone) {
-                box.innerHTML = '<div class="empty-state">Server belum membawa nomor HP.<br>Restart server (<code>npm run dev</code>) lalu buka lagi.</div>';
+              var rows = (res && res.data) || [];
+              // Kompatibilitas: jika server lama belum mengirim field phone, fallback ke endpoint daftar karyawan.
+              if (rows.length > 0 && !('phone' in rows[0])) {
+                return api.get('/employees', { status: 'aktif', per_page: 500 }).then(function (r2) {
+                  var rows2 = (r2 && r2.data) || [];
+                  return rows2.map(function (e) {
+                    return {
+                      employee_code: e.employee_code || '',
+                      name: e.name || '',
+                      phone: e.phone || ''
+                    };
+                  });
+                });
+              }
+              return rows;
+            })
+            .then(function (rows) {
+              // Tampilkan karyawan aktif. Yang punya nomor HP bisa dipilih.
+              list = (rows || []).filter(function (e) { return e && e.name; });
+              if (!list.length) {
+                box.innerHTML = '<div class="empty-state">Belum ada karyawan aktif.</div>';
                 return;
               }
-              list = rows.filter(function (e) { return e.phone; });
               paint('');
             })
             .catch(function (err) { box.innerHTML = '<div class="empty-state">Gagal memuat: ' + esc(err.message) + '</div>'; });

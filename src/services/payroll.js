@@ -748,7 +748,7 @@ async function buildSlip(itemId) {
   const settings = await settingsService.getAll();
 
   const employee = await db.queryOne(
-    `SELECT e.employee_code, e.name, e.status, e.status_karyawan,
+    `SELECT e.employee_code, e.name, e.status, e.status_karyawan, e.phone,
             dep.name AS department_name, pos.name AS position_name
        FROM employees e
        LEFT JOIN departments dep ON dep.id = e.department_id
@@ -791,6 +791,7 @@ async function buildSlip(itemId) {
     employee: {
       employee_code: employee?.employee_code || item.employee_code,
       name: employee?.name || item.employee_name,
+      phone: employee?.phone || null,
       department_name: employee?.department_name || item.department_name,
       position_name: employee?.position_name || item.position_name,
       status: employee?.status || 'aktif',
@@ -1016,6 +1017,88 @@ async function eligibleEmployees(periodId) {
   }));
 }
 
+function escHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildSlipPdfHtml(s) {
+  const earnings = (s.earnings || []).map((l) =>
+    `<tr><td>${escHtml(l.component_name)}${l.detail ? `<div class="muted">${escHtml(l.detail)}</div>` : ''}</td><td class="num">${escHtml(formatIdr(l.amount))}</td></tr>`
+  ).join('') || '<tr><td class="muted">-</td><td class="num">Rp 0</td></tr>';
+  const deductions = (s.deductions || []).map((l) =>
+    `<tr><td>${escHtml(l.component_name)}${l.detail ? `<div class="muted">${escHtml(l.detail)}</div>` : ''}</td><td class="num">${escHtml(formatIdr(l.amount))}</td></tr>`
+  ).join('') || '<tr><td class="muted">-</td><td class="num">Rp 0</td></tr>';
+  const company = (s.company_costs || []).map((l) =>
+    `<tr><td>${escHtml(l.component_name)} <span class="muted">(perusahaan)</span></td><td class="num">${escHtml(formatIdr(l.amount))}</td></tr>`
+  ).join('');
+  const statusLabel = { draft: 'Draft', approved: 'Disetujui', paid: 'Dibayar' }[s.period.status] || s.period.status;
+  return `<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
+  <style>
+    *{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;margin:0;color:#111;font-size:12px}
+    .head{display:flex;justify-content:space-between;border-bottom:3px double #1e3a5f;padding-bottom:10px;margin-bottom:12px}
+    .co{font-size:18px;font-weight:700;color:#1e3a5f}.sub{color:#555;margin-top:2px}
+    .title{font-weight:700;letter-spacing:1px;text-align:right;font-size:14px}
+    .ident{width:100%;margin:10px 0 14px;border-collapse:collapse}.ident td{padding:3px 10px 3px 0;vertical-align:top}
+    .cols{display:flex;gap:24px}.cols>div{flex:1}
+    table.lines{width:100%;border-collapse:collapse;margin-top:4px}
+    table.lines td,table.lines th{padding:5px 6px;border-bottom:1px solid #ddd;text-align:left;vertical-align:top}
+    .num{text-align:right;white-space:nowrap}.tot{font-weight:700;border-top:1px solid #999}
+    h4{margin:10px 0 4px;font-size:12px;text-transform:uppercase;color:#1e3a5f}
+    .net{display:flex;justify-content:space-between;font-size:15px;font-weight:700;border-top:3px double #1e3a5f;margin-top:14px;padding-top:8px}
+    .words{font-style:italic;color:#444;margin-top:6px}
+    .muted{color:#666;font-size:11px}
+    .sign{margin-top:42px;display:flex;justify-content:space-between}
+    .sign div{text-align:center;border-top:1px solid #333;padding-top:4px;width:180px}
+  </style></head><body>
+  <div class="head">
+    <div><div class="co">${escHtml(s.company.name)}</div><div class="sub">${escHtml(s.company.app_name || '')}</div></div>
+    <div><div class="title">SLIP GAJI KARYAWAN</div><div class="sub">Periode: ${escHtml(s.period.label)}</div><div class="sub">Status: ${escHtml(statusLabel)}</div></div>
+  </div>
+  <table class="ident"><tr>
+    <td><b>NIK</b><br>${escHtml(s.employee.employee_code || '-')}</td>
+    <td><b>Nama</b><br>${escHtml(s.employee.name || '-')}</td>
+    <td><b>Jabatan</b><br>${escHtml(s.employee.position_name || '-')}</td>
+    <td><b>Unit Kerja</b><br>${escHtml(s.employee.department_name || '-')}</td>
+    <td><b>Status</b><br>${escHtml(s.employee.status_label || '-')}</td>
+  </tr></table>
+  <div class="cols">
+    <div><h4>Penghasilan</h4><table class="lines">${earnings}<tr class="tot"><td>Total Penghasilan (A)</td><td class="num">${escHtml(formatIdr(s.totals.total_earning))}</td></tr></table></div>
+    <div><h4>Potongan</h4><table class="lines">${deductions}<tr class="tot"><td>Total Potongan (B)</td><td class="num">${escHtml(formatIdr(s.totals.total_deduction))}</td></tr></table>
+      ${company ? `<h4>Beban Perusahaan</h4><table class="lines">${company}<tr class="tot"><td>Total</td><td class="num">${escHtml(formatIdr(s.totals.total_company))}</td></tr></table>` : ''}
+    </div>
+  </div>
+  <div class="net"><span>PENERIMAAN BERSIH (A - B)</span><span>${escHtml(formatIdr(s.totals.net_salary))}</span></div>
+  <div class="words">Terbilang: ${escHtml(s.net_words || '')}</div>
+  ${s.approval && s.approval.approved_by_name ? `<div class="muted" style="margin-top:8px">Disetujui oleh: ${escHtml(s.approval.approved_by_name)}${s.approval.approved_at ? ` (${escHtml(String(s.approval.approved_at))})` : ''}</div>` : ''}
+  <div class="sign"><div>Penerima</div><div>Disetujui</div></div>
+  </body></html>`;
+}
+
+async function renderSlipPdf(slip) {
+  const puppeteer = require('puppeteer');
+  const html = buildSlipPdfHtml(slip);
+  const browser = await puppeteer.launch({
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(html, { waitUntil: 'load' });
+    const pdf = await page.pdf({
+      format: 'A4',
+      printBackground: true,
+      margin: { top: '16mm', right: '12mm', bottom: '16mm', left: '12mm' },
+    });
+    return Buffer.from(pdf);
+  } finally {
+    await browser.close();
+  }
+}
+
 module.exports = {
   // komponen
   listComponents,
@@ -1050,6 +1133,8 @@ module.exports = {
   eligibleEmployees,
   // slip
   buildSlip,
+  buildSlipPdfHtml,
+  renderSlipPdf,
   listEmployeeSlips,
   getEmployeeSlip,
   // audit

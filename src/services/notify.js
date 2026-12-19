@@ -141,8 +141,11 @@ function splitTargets(value) {
  *
  * Bila provider 'self' belum terhubung tapi gateway terisi lengkap, kirim
  * jatuh ke gateway supaya notifikasi penting tetap jalan.
+ *
+ * `media` (opsional): { data: Buffer|base64, filename, mimetype } untuk kirim file.
+ * `useDefaultTarget` (default true): jika false, jangan pakai nomor default dari Pengaturan.
  */
-async function sendWhatsApp({ target, message, targets } = {}) {
+async function sendWhatsApp({ target, message, targets, media = null, useDefaultTarget = true } = {}) {
   const wa = await channels.whatsappConfig();
 
   if (!wa.enabled) return { ok: false, skipped: true, reason: 'WhatsApp tidak diaktifkan.' };
@@ -150,7 +153,7 @@ async function sendWhatsApp({ target, message, targets } = {}) {
   const recipients = [
     ...splitTargets(targets),
     ...splitTargets(target),
-    ...splitTargets(wa.target),
+    ...(useDefaultTarget ? splitTargets(wa.target) : []),
   ].filter((t, i, arr) => arr.indexOf(t) === i);
   if (recipients.length === 0) return { ok: false, skipped: true, reason: 'Nomor tujuan WhatsApp belum diisi.' };
 
@@ -158,7 +161,7 @@ async function sendWhatsApp({ target, message, targets } = {}) {
     const waSelf = require('./whatsappSelf');
     const results = [];
     for (const recipient of recipients) {
-      const direct = await waSelf.send({ target: recipient, message });
+      const direct = await waSelf.send({ target: recipient, message, media });
       if (direct.ok) {
         results.push({ target: recipient, ...direct });
         continue;
@@ -168,7 +171,7 @@ async function sendWhatsApp({ target, message, targets } = {}) {
         results.push({ target: recipient, ...direct });
         continue;
       }
-      const viaGateway = await sendViaGateway(wa, recipient, message);
+      const viaGateway = await sendViaGateway(wa, recipient, message, media);
       if (viaGateway.ok) {
         viaGateway.fallback = true;
         viaGateway.note = `Nomor sendiri gagal (${direct.error || 'belum terhubung'}), terkirim via gateway.`;
@@ -187,24 +190,19 @@ async function sendWhatsApp({ target, message, targets } = {}) {
     };
   }
 
-  if (recipients.length === 1) return sendViaGateway(wa, recipients[0], message);
+  if (recipients.length === 1) return sendViaGateway(wa, recipients[0], message, media);
   const results = [];
   for (const recipient of recipients) {
-    results.push({ target: recipient, ...(await sendViaGateway(wa, recipient, message)) });
+    results.push({ target: recipient, ...(await sendViaGateway(wa, recipient, message, media)) });
   }
   const okCount = results.filter((r) => r.ok).length;
   return { ok: okCount > 0, sent: okCount, total: results.length, results };
 }
 
-async function sendViaGateway(wa, recipient, message) {
+async function sendViaGateway(wa, recipient, message, media = null) {
   if (!wa.url) return { ok: false, skipped: true, reason: 'URL gateway WhatsApp belum diisi di Pengaturan.' };
 
-  const payload = {
-    [wa.targetField]: recipient,
-    [wa.messageField]: message,
-  };
-
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = {};
   if (wa.token) {
     headers.Authorization = wa.token.startsWith('Bearer ')
       ? wa.token
@@ -212,12 +210,38 @@ async function sendViaGateway(wa, recipient, message) {
   }
 
   try {
-    const response = await fetch(wa.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
-    });
+    let response;
+    if (media && media.data) {
+      // Multipart/form-data untuk kirim file (PDF slip). Kompatibel dengan gateway
+      // seperti Fonnte/Wablas yang menerima field "file".
+      const form = new FormData();
+      form.append(wa.targetField, recipient);
+      form.append(wa.messageField, String(message || ''));
+      const buf = Buffer.isBuffer(media.data) ? media.data : Buffer.from(String(media.data), 'base64');
+      const blob = new Blob([buf], { type: media.mimetype || 'application/octet-stream' });
+      form.append('file', blob, media.filename || 'file');
+      // Beberapa gateway memakai nama field lain; kirim juga alias umum.
+      if (wa.targetField !== 'target') form.append('target', recipient);
+      if (wa.messageField !== 'message') form.append('message', String(message || ''));
+      response = await fetch(wa.url, {
+        method: 'POST',
+        headers,
+        body: form,
+        signal: AbortSignal.timeout(30000),
+      });
+    } else {
+      const payload = {
+        [wa.targetField]: recipient,
+        [wa.messageField]: message,
+      };
+      headers['Content-Type'] = 'application/json';
+      response = await fetch(wa.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      });
+    }
 
     const text = await response.text();
     if (!response.ok) {
