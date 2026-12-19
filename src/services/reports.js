@@ -110,7 +110,7 @@ async function buildDailyRows({ from, to, departmentId = null, employeeId = null
        d.first_in, d.first_out, d.late_minutes, d.early_minutes,
        d.work_minutes, d.overtime_minutes, d.scan_count, d.status, d.note
      FROM attendance_daily d
-     JOIN employees e ON e.id = d.employee_id
+     JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
      LEFT JOIN departments dep ON dep.id = e.department_id
      LEFT JOIN positions pos ON pos.id = e.position_id
       WHERE ${where.join(' AND ')}
@@ -161,7 +161,7 @@ async function buildMonthlyRows({ month, departmentId = null, employeeId = null 
        SUM(d.work_minutes) AS total_work_minutes,
        SUM(d.overtime_minutes) AS total_overtime_minutes
      FROM attendance_daily d
-     JOIN employees e ON e.id = d.employee_id
+     JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
      LEFT JOIN departments dep ON dep.id = e.department_id
      LEFT JOIN positions pos ON pos.id = e.position_id
      WHERE ${where.join(' AND ')}
@@ -203,7 +203,7 @@ async function buildAttendanceRecapRows({ from, to, departmentId = null, employe
        SUM(d.status = 'telat') AS total_hari_terlambat,
        SUM(d.overtime_minutes) AS total_overtime_minutes
      FROM attendance_daily d
-     JOIN employees e ON e.id = d.employee_id
+     JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
      LEFT JOIN departments dep ON dep.id = e.department_id
      LEFT JOIN positions pos ON pos.id = e.position_id
      WHERE ${where.join(' AND ')}
@@ -240,7 +240,7 @@ async function buildOvertimeRows({ from, to, departmentId = null, employeeId = n
        SUM(d.overtime_minutes) AS total_overtime_minutes,
        MAX(d.overtime_minutes) AS max_overtime_minutes
      FROM attendance_daily d
-     JOIN employees e ON e.id = d.employee_id
+     JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
      LEFT JOIN departments dep ON dep.id = e.department_id
      LEFT JOIN positions pos ON pos.id = e.position_id
      WHERE ${where.join(' AND ')}

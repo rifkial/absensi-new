@@ -215,8 +215,6 @@
       } },
       { key: 'device_user_id', label: 'PIN', mono: true },
       { key: 'first_in', label: 'Masuk', render: function (r) { return timeCell(r.first_in, r.late_minutes); } },
-      { key: 'break_start', label: 'Istirahat', render: function (r) { return timeCell(r.break_start, 0); } },
-      { key: 'break_end', label: 'Kembali', render: function (r) { return timeCell(r.break_end, 0); } },
       { key: 'first_out', label: 'Pulang', render: function (r) { return timeCell(r.first_out, 0); } },
       { key: 'work_minutes', label: 'Durasi', align: 'right', render: function (r) { return App.fmtMinutes(r.work_minutes); } },
       { key: 'overtime_minutes', label: 'Lembur', align: 'right', render: function (r) {

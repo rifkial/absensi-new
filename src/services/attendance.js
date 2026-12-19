@@ -520,7 +520,7 @@ async function generate({ from, to, employeeId = null, departmentId = null, forc
   }
 
   // Ambil karyawan aktif beserta shift default-nya.
-  const where = ["e.status <> 'resign'"];
+  const where = ["e.status = 'aktif'"];
   const params = [];
   if (employeeId) {
     where.push('e.id = ?');
@@ -736,7 +736,7 @@ async function list(query = {}) {
 
   const base = `
     FROM attendance_daily d
-    JOIN employees e ON e.id = d.employee_id
+    JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
     LEFT JOIN departments dep ON dep.id = e.department_id
     LEFT JOIN positions pos ON pos.id = e.position_id
     ${whereSql}
@@ -774,7 +774,7 @@ async function getOne(employeeId, workDate) {
   const daily = await db.queryOne(
     `SELECT d.*, e.name AS employee_name, e.employee_code, e.device_user_id
        FROM attendance_daily d
-       JOIN employees e ON e.id = d.employee_id
+       JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
       WHERE d.employee_id = ? AND d.work_date = ?`,
     [employeeId, date]
   );
@@ -838,7 +838,7 @@ async function summary({ from, to, departmentId = null } = {}) {
   const byStatus = await db.queryAll(
     `SELECT d.status, COUNT(*) AS total
        FROM attendance_daily d
-       JOIN employees e ON e.id = d.employee_id
+       JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
      ${whereSql}
       GROUP BY d.status`,
     params
@@ -854,7 +854,7 @@ async function summary({ from, to, departmentId = null } = {}) {
        AVG(NULLIF(d.work_minutes, 0)) AS avg_work_minutes,
        SUM(d.scan_count) AS total_scans
      FROM attendance_daily d
-     JOIN employees e ON e.id = d.employee_id
+     JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
      ${whereSql}`,
     params
   );
@@ -872,7 +872,7 @@ async function summary({ from, to, departmentId = null } = {}) {
             SUM(d.status = 'belum') AS belum,
             SUM(d.status = 'hari_libur') AS hari_libur
        FROM attendance_daily d
-       JOIN employees e ON e.id = d.employee_id
+       JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
      ${whereSql}
       GROUP BY d.work_date
       ORDER BY d.work_date ASC`,
@@ -972,7 +972,8 @@ async function rawLogs({ from, to, employeeId = null, deviceId = null, limit = 1
     params.push(Number(deviceId));
   }
 
-  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  where.push("(l.employee_id IS NULL OR e.status = 'aktif')");
+  const whereSql = `WHERE ${where.join(' AND ')}`;
   const max = Math.min(50000, Math.max(1, Number(limit) || 1000));
 
   return db.queryAll(
