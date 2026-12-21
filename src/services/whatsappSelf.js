@@ -232,19 +232,25 @@ function ensureClient() {
   const dir = sessionPath();
   fs.mkdirSync(dir, { recursive: true });
 
-  const puppeteerOpts = {
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-  };
-  const chromePath = resolveChromePath();
-  if (chromePath) puppeteerOpts.executablePath = chromePath;
-
   client = new Client({
     authStrategy: new LocalAuth({ dataPath: dir }),
-    // Waktu tunggu WA Web siap (window.Debug.VERSION). Default 30s sering
-    // kehabisan di server produksi; bisa diatur lewat WHATSAPP_AUTH_TIMEOUT_MS.
+
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36',
+
+    // Waktu tunggu WA Web siap tetap memakai WHATSAPP_AUTH_TIMEOUT_MS
+    // (default 120s) agar tidak kembali ke batas 30s bawaan wwebjs.
     authTimeoutMs: config.whatsapp.selfAuthTimeoutMs,
-    puppeteer: puppeteerOpts,
+
+    puppeteer: {
+      headless: true,
+      executablePath: '/home/www/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome',
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+      ],
+      defaultViewport: null,
+    },
   });
 
   client.on('qr', async (qr) => {
