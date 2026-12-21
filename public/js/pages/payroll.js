@@ -21,6 +21,7 @@
   var employees = [];
   var currentPeriodId = null;
   var periodFilter = { status: '', year: '' };
+  var pickedWa = {};
 
   var TYPE_LABELS = {
     penghasilan: 'Penghasilan',
@@ -261,6 +262,7 @@
 
   function openPeriod(id) {
     currentPeriodId = id;
+    pickedWa = {};
     body().innerHTML = App.loading('Memuat periode...');
     setActions('<button class="btn" id="pyBack">&#8592; Daftar Periode</button>');
     document.getElementById('pyBack').addEventListener('click', loadPeriods);
@@ -305,7 +307,6 @@
         '<div class="mt">' + summaryBar + '</div>' +
       '</div></div>';
 
-    var pickedWa = {};
     var columns = [
       { key: 'select', headerHtml: '<input type="checkbox" id="pyPickAll" title="Pilih semua" style="width:16px;height:16px;cursor:pointer">', label: '', width: '44px', render: function (r) {
         var checked = pickedWa[r.id] ? ' checked' : '';
@@ -345,12 +346,6 @@
         document.getElementById('pyItems').innerHTML = App.table(columns, filtered, { empty: 'Tidak ada yang cocok.', emptyIcon: '&#128269;' });
         wireItemButtons();
       });
-    }
-
-    function getSelectedItemIds() {
-      // sumber utama: pickedWa (tetap tersimpan walau tabel di-filter)
-      return Object.keys(pickedWa).map(function (k) { return Number(k); })
-        .filter(function (n) { return Number.isFinite(n) && n > 0; });
     }
 
     function syncPickAll() {
@@ -550,12 +545,58 @@
       .catch(function (err) { App.toast('Gagal mengunduh PDF: ' + err.message, 'error'); });
   }
 
+  function ensureWhatsAppReady() {
+    return api.get('/attendance/notify/status').then(function (res) {
+      var wa = (res && res.data && res.data.whatsapp) || {};
+      if (!wa.enabled) {
+        var err = new Error('WhatsApp belum diaktifkan. Buka Pengaturan > Notifikasi untuk mengaktifkan dan mengatur WhatsApp.');
+        err.code = 'WA_NOT_CONFIGURED';
+        throw err;
+      }
+      if (wa.provider === 'self') {
+        var self = wa.self || {};
+        if (!self.ready) {
+          var err2 = new Error('WhatsApp nomor sendiri belum terhubung. Scan QR dulu di Pengaturan > Notifikasi.');
+          err2.code = 'WA_NOT_READY';
+          throw err2;
+        }
+        return wa;
+      }
+      // Gateway: URL wajib. Nomor tujuan default tidak wajib untuk kirim slip (target = nomor karyawan).
+      if (!wa.gateway) {
+        var err3 = new Error('Pengaturan WhatsApp gateway belum lengkap (URL gateway belum diisi). Atur di Pengaturan > Notifikasi.');
+        err3.code = 'WA_NOT_CONFIGURED';
+        throw err3;
+      }
+      if (wa.problem && wa.problem !== 'Nomor tujuan default belum diisi.') {
+        var err4 = new Error('Pengaturan WhatsApp belum lengkap: ' + wa.problem + ' Atur di Pengaturan > Notifikasi.');
+        err4.code = 'WA_NOT_CONFIGURED';
+        throw err4;
+      }
+      return wa;
+    });
+  }
+
+  function showWhatsAppError(err, prefix) {
+    var msg = (err && err.message) ? err.message : String(err);
+    if (err && (err.code === 'WA_NOT_CONFIGURED' || err.code === 'WA_NOT_READY')) {
+      App.toast(msg, 'error');
+    } else {
+      App.toast((prefix || 'Gagal mengirim WhatsApp: ') + msg, 'error');
+    }
+  }
+
   function shareSlipWhatsApp(itemId, btn) {
     var original = btn ? btn.textContent : '';
-    if (btn) { btn.disabled = true; btn.textContent = 'Mengirim...'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Mengecek...'; }
 
-    api.get('/payroll/items/' + itemId + '/slip')
+    ensureWhatsAppReady()
+      .then(function () {
+        if (btn) btn.textContent = 'Mengambil data...';
+        return api.get('/payroll/items/' + itemId + '/slip');
+      })
       .then(function (res) {
+        if (!res) return;
         var slip = res.data;
         var phone = normalizeWaPhone(slip.employee.phone);
         if (!phone) {
@@ -565,17 +606,24 @@
         if (!window.confirm('Kirim slip gaji PDF langsung ke WhatsApp ' + slip.employee.name + ' (' + phone + ')?')) {
           return;
         }
+        if (btn) btn.textContent = 'Mengirim...';
         return api.post('/payroll/items/' + itemId + '/slip/send-whatsapp', { target: phone })
           .then(function (r2) {
             App.toast(r2.message || 'Slip PDF dikirim ke WhatsApp.', 'success');
           });
       })
       .catch(function (err) {
-        App.toast('Gagal mengirim WhatsApp: ' + (err && err.message ? err.message : err), 'error');
+        showWhatsAppError(err, 'Gagal mengirim WhatsApp: ');
       })
       .finally(function () {
         if (btn) { btn.disabled = false; btn.textContent = original || 'WhatsApp'; }
       });
+  }
+
+  function getSelectedItemIds() {
+    // sumber utama: pickedWa (tetap tersimpan walau tabel di-filter)
+    return Object.keys(pickedWa).map(function (k) { return Number(k); })
+      .filter(function (n) { return Number.isFinite(n) && n > 0; });
   }
 
   function broadcastSlipWhatsApp() {
@@ -586,54 +634,67 @@
     }
     var btn = document.getElementById('pyWaBroadcast');
     var original = btn ? btn.textContent : '';
-    if (!window.confirm('Kirim slip gaji PDF ke ' + ids.length + ' karyawan terpilih via WhatsApp? Pesan akan dikirim satu per satu.')) {
-      return;
-    }
-    if (btn) { btn.disabled = true; btn.textContent = 'Menyiapkan...'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Mengecek...'; }
 
-    var ok = 0;
-    var failed = [];
-    var skipped = [];
-
-    function sendOne(index) {
-      if (index >= ids.length) {
-        if (btn) { btn.disabled = false; btn.textContent = original || 'Kirim WA Terpilih'; }
-        var msg = 'Broadcast WA selesai. Berhasil: ' + ok + ', gagal: ' + failed.length + ', dilewati (tanpa nomor): ' + skipped.length + '.';
-        if (failed.length || skipped.length) {
-          var detail = '';
-          if (skipped.length) detail += '\nDilewati: ' + skipped.slice(0, 5).join(', ') + (skipped.length > 5 ? ' ...' : '');
-          if (failed.length) detail += '\nGagal: ' + failed.slice(0, 5).join(', ') + (failed.length > 5 ? ' ...' : '');
-          App.toast(msg, failed.length ? 'error' : 'success');
-          console.warn('[payroll-wa-broadcast]' + detail);
-        } else {
-          App.toast(msg, 'success');
+    ensureWhatsAppReady()
+      .then(function () {
+        if (!window.confirm('Kirim slip gaji PDF ke ' + ids.length + ' karyawan terpilih via WhatsApp? Pesan akan dikirim satu per satu.')) {
+          return 'cancelled';
         }
-        return;
-      }
-      var itemId = ids[index];
-      if (btn) btn.textContent = 'Mengirim ' + (index + 1) + '/' + ids.length + '...';
-      api.get('/payroll/items/' + itemId + '/slip')
-        .then(function (res) {
-          var slip = res.data;
-          var phone = normalizeWaPhone(slip.employee.phone);
-          var name = (slip.employee && slip.employee.name) || ('ID ' + itemId);
-          if (!phone) {
-            skipped.push(name);
+        if (btn) { btn.textContent = 'Menyiapkan...'; }
+
+        var ok = 0;
+        var failed = [];
+        var skipped = [];
+
+        function sendOne(index) {
+          if (index >= ids.length) {
+            if (btn) { btn.disabled = false; btn.textContent = original || 'Kirim WA Terpilih'; }
+            var msg = 'Broadcast WA selesai. Berhasil: ' + ok + ', gagal: ' + failed.length + ', dilewati (tanpa nomor): ' + skipped.length + '.';
+            if (failed.length || skipped.length) {
+              var detail = '';
+              if (skipped.length) detail += '\nDilewati: ' + skipped.slice(0, 5).join(', ') + (skipped.length > 5 ? ' ...' : '');
+              if (failed.length) detail += '\nGagal: ' + failed.slice(0, 5).join(', ') + (failed.length > 5 ? ' ...' : '');
+              App.toast(msg, failed.length ? 'error' : 'success');
+              console.warn('[payroll-wa-broadcast]' + detail);
+            } else {
+              App.toast(msg, 'success');
+            }
             return;
           }
-          return api.post('/payroll/items/' + itemId + '/slip/send-whatsapp', { target: phone })
-            .then(function () { ok += 1; })
+          var itemId = ids[index];
+          if (btn) btn.textContent = 'Mengirim ' + (index + 1) + '/' + ids.length + '...';
+          api.get('/payroll/items/' + itemId + '/slip')
+            .then(function (res) {
+              var slip = res.data;
+              var phone = normalizeWaPhone(slip.employee.phone);
+              var name = (slip.employee && slip.employee.name) || ('ID ' + itemId);
+              if (!phone) {
+                skipped.push(name);
+                return;
+              }
+              return api.post('/payroll/items/' + itemId + '/slip/send-whatsapp', { target: phone })
+                .then(function () { ok += 1; })
+                .catch(function (err) {
+                  failed.push(name + ' (' + (err && err.message ? err.message : 'gagal') + ')');
+                });
+            })
             .catch(function (err) {
-              failed.push(name + ' (' + (err && err.message ? err.message : 'gagal') + ')');
-            });
-        })
-        .catch(function (err) {
-          failed.push('ID ' + itemId + ' (' + (err && err.message ? err.message : 'gagal') + ')');
-        })
-        .then(function () { sendOne(index + 1); });
-    }
+              failed.push('ID ' + itemId + ' (' + (err && err.message ? err.message : 'gagal') + ')');
+            })
+            .then(function () { sendOne(index + 1); });
+        }
 
-    sendOne(0);
+        sendOne(0);
+        return 'started';
+      })
+      .then(function (status) {
+        if (status === 'cancelled' && btn) { btn.disabled = false; btn.textContent = original || 'Kirim WA Terpilih'; }
+      })
+      .catch(function (err) {
+        if (btn) { btn.disabled = false; btn.textContent = original || 'Kirim WA Terpilih'; }
+        showWhatsAppError(err, 'Gagal mengirim WhatsApp: ');
+      });
   }
 
   // --------------------------------------------------- Koreksi item
