@@ -32,6 +32,9 @@ const DEFAULTS = {
   global_check_in: '08:00',
   global_check_out: '17:00',
   global_late_tolerance: '10',
+  // Jam pulang khusus Sabtu (opsional). Dipakai oleh karyawan tanpa shift.
+  global_saturday_enabled: 'false',
+  global_saturday_check_out: '15:30',
   global_break_start: '',
   global_break_end: '',
   // 1..7 = Senin..Minggu (sama seperti shifts.work_days). Default Senin-Jumat
@@ -252,6 +255,8 @@ function normalize(payload = {}) {
   timeText('global_check_in');
   timeText('global_check_out');
   intText('global_late_tolerance', 0, 240, 10);
+  boolKey('global_saturday_enabled');
+  optionalTime('global_saturday_check_out');
   optionalTime('global_break_start');
   optionalTime('global_break_end');
   if (payload.global_work_days !== undefined) {
@@ -344,6 +349,26 @@ function normalize(payload = {}) {
     // Sama saja tetap tidak berguna (bukan shift 24 jam).
     if (inMin !== null && outMin !== null && inMin === outMin) {
       throw badRequest('Jam masuk global dan jam pulang global tidak boleh sama.');
+    }
+  }
+
+  // Sabtu: jam pulang khusus wajib diisi bila diaktifkan, dan tidak boleh
+  // sama dengan jam masuk (kalau tidak, durasi kerja jadi nol).
+  const saturdayEnabled = out.global_saturday_enabled !== undefined
+    ? boolSetting(out.global_saturday_enabled, false)
+    : boolSetting((cache || DEFAULTS).global_saturday_enabled, false);
+  if (saturdayEnabled) {
+    const current = cache || DEFAULTS;
+    const satOut = out.global_saturday_check_out !== undefined
+      ? out.global_saturday_check_out
+      : current.global_saturday_check_out;
+    if (!satOut) {
+      throw badRequest('Jam pulang khusus Sabtu wajib diisi bila diaktifkan.');
+    }
+    const inMin = toMinutes(out.global_check_in || (cache || DEFAULTS).global_check_in);
+    const satMin = toMinutes(satOut);
+    if (inMin !== null && satMin !== null && inMin === satMin) {
+      throw badRequest('Jam pulang Sabtu tidak boleh sama dengan jam masuk global.');
     }
   }
 
@@ -447,6 +472,13 @@ function globalShiftFrom(settings = {}) {
     half_day: 0,
     is_active: 1,
     is_global: 1,
+    // Override hari (format sama seperti shifts.day_times): Sabtu memakai
+    // jam masuk global, dengan jam pulang khusus bila diaktifkan.
+    // shiftsService.forDate() yang menerapkannya, sehingga rekap absensi,
+    // detail, dan laporan otomatis mengikuti jam ini.
+    day_times: boolSetting(settings.global_saturday_enabled, false) && settings.global_saturday_check_out
+      ? JSON.stringify({ 6: { start: '', end: settings.global_saturday_check_out } })
+      : '',
   };
 }
 

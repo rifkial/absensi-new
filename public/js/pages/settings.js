@@ -171,6 +171,8 @@
               workDaysField(s.global_work_days) +
               field('Jam Masuk (HH:MM)', 'global_check_in', s.global_check_in, 'time') +
               field('Jam Pulang (HH:MM)', 'global_check_out', s.global_check_out, 'time') +
+              '<div class="field checkbox full"><input type="checkbox" id="global_saturday_enabled"' + (toBool(s.global_saturday_enabled) ? ' checked' : '') + '><label for="global_saturday_enabled">Pakai jam pulang khusus hari Sabtu</label></div>' +
+              field('Jam Pulang Sabtu (HH:MM)', 'global_saturday_check_out', s.global_saturday_check_out || '15:30', 'time', '', '', '', 'Opsional. Hanya dipakai bila opsi di atas dicentang; jam masuk Sabtu tetap mengikuti Jam Masuk global. Sabtu juga harus dicentang di Hari Kerja agar jam ini dipakai. Setelah diubah, hitung ulang rekap tanggal Sabtu yang bersangkutan agar laporan mengikuti jam baru.') +
               field('Istirahat Mulai (HH:MM)', 'global_break_start', s.global_break_start || '', 'time', 'Kosongkan bila tidak ada istirahat') +
               field('Istirahat Selesai (HH:MM)', 'global_break_end', s.global_break_end || '', 'time', 'Kosongkan bila tidak ada istirahat') +
               field('Toleransi Terlambat (menit)', 'global_late_tolerance', s.global_late_tolerance, 'number', '', '0', '240') +
@@ -1145,6 +1147,8 @@
         global_work_days: syncWorkDays(),
         global_check_in: orDefault(getVal(body, '#global_check_in'), '08:00'),
         global_check_out: orDefault(getVal(body, '#global_check_out'), '17:00'),
+        global_saturday_enabled: chkVal(body, '#global_saturday_enabled'),
+        global_saturday_check_out: orDefault(getVal(body, '#global_saturday_check_out'), '15:30'),
         global_late_tolerance: numVal(body, '#global_late_tolerance', 10),
         global_break_start: orDefault(getVal(body, '#global_break_start'), ''),
         global_break_end: orDefault(getVal(body, '#global_break_end'), ''),
