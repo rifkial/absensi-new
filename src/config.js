@@ -123,6 +123,11 @@ const config = {
     messageField: str('WHATSAPP_FIELD_MESSAGE', 'message'),
     selfSessionPath: str('WHATSAPP_SELF_SESSION', 'storage/whatsapp-session'),
     selfAutostart: bool('WHATSAPP_SELF_AUTOSTART', true),
+    // Chrome untuk whatsapp-web.js. Puppeteer membaca PUPPETEER_CACHE_DIR sendiri,
+    // tapi path eksplisit lebih aman saat beberapa versi Chrome terpasang.
+    selfChromePath: str('PUPPETEER_EXECUTABLE_PATH', str('WHATSAPP_CHROME_PATH', '')),
+    // Default wwebjs hanya 30 detik; server produksi/WA Web sering butuh lebih lama.
+    selfAuthTimeoutMs: int('WHATSAPP_AUTH_TIMEOUT_MS', 120000),
     selfMinDelayMs: int('WHATSAPP_SELF_MIN_DELAY_MS', 4000),
     selfMaxDelayMs: int('WHATSAPP_SELF_MAX_DELAY_MS', 9000),
     selfPerMinute: int('WHATSAPP_SELF_PER_MINUTE', 12),

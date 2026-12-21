@@ -14,6 +14,7 @@ const fs = require('node:fs');
 
 const config = require('../config');
 const settingsService = require('./settings');
+const { conflict } = require('../utils/errors');
 
 let client = null;
 let starting = null;
@@ -191,17 +192,59 @@ function normalizeTarget(target) {
   return `${digits}@c.us`;
 }
 
+function resolveChromePath() {
+  const raw = config.whatsapp.selfChromePath;
+  if (raw) {
+    const p = path.isAbsolute(raw) ? raw : path.join(config.root, raw);
+    return fs.existsSync(p) ? p : null;
+  }
+
+  // Fallback: cari Chrome di PUPPETEER_CACHE_DIR bila path eksplisit tidak diisi.
+  // Puppeteer sebenarnya sudah membaca env ini, tapi pencarian eksplisit
+  // membantu bila versi Chrome yang terpasang berbeda dari revisi bawaan.
+  const cacheDir = process.env.PUPPETEER_CACHE_DIR;
+  if (!cacheDir) return null;
+  const base = path.isAbsolute(cacheDir) ? cacheDir : path.join(config.root, cacheDir);
+  const chromeRoot = path.join(base, 'chrome');
+  let versions = [];
+  try {
+    versions = fs.readdirSync(chromeRoot).filter((v) => /^linux-|^mac-|^win-/.test(v));
+  } catch (_err) {
+    return null;
+  }
+  versions.sort().reverse();
+  for (const version of versions) {
+    const candidates = [
+      path.join(chromeRoot, version, 'chrome-linux64', 'chrome'),
+      path.join(chromeRoot, version, 'chrome-mac-x64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+      path.join(chromeRoot, version, 'chrome-win64', 'chrome.exe'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 function ensureClient() {
   if (client) return client;
   const { Client, LocalAuth } = require('whatsapp-web.js');
   const dir = sessionPath();
   fs.mkdirSync(dir, { recursive: true });
+
+  const puppeteerOpts = {
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+  };
+  const chromePath = resolveChromePath();
+  if (chromePath) puppeteerOpts.executablePath = chromePath;
+
   client = new Client({
     authStrategy: new LocalAuth({ dataPath: dir }),
-    puppeteer: {
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-    },
+    // Waktu tunggu WA Web siap (window.Debug.VERSION). Default 30s sering
+    // kehabisan di server produksi; bisa diatur lewat WHATSAPP_AUTH_TIMEOUT_MS.
+    authTimeoutMs: config.whatsapp.selfAuthTimeoutMs,
+    puppeteer: puppeteerOpts,
   });
 
   client.on('qr', async (qr) => {
@@ -249,8 +292,13 @@ async function start({ force = false } = {}) {
   setState({ state: 'starting', lastError: null });
   const c = ensureClient();
   starting = c.initialize().catch((err) => {
-    setState({ state: 'error', lastError: err.message });
-    throw err;
+    const raw = err && err.message ? String(err.message) : String(err);
+    const isTimeout = /waiting failed|timeout|timed out/i.test(raw);
+    const hint = isTimeout
+      ? ' WA Web tidak siap tepat waktu. Periksa koneksi internet server ke web.whatsapp.com dan versi Chrome (PUPPETEER_EXECUTABLE_PATH / PUPPETEER_CACHE_DIR), lalu coba lagi.'
+      : '';
+    setState({ state: 'error', lastError: raw + hint });
+    throw conflict('Gagal menghubungkan WhatsApp: ' + raw + hint, { detail: raw });
   }).finally(() => {
     starting = null;
   });
@@ -304,6 +352,8 @@ async function status() {
     enabled: cfg.enabled,
     provider: cfg.provider,
     autostart: cfg.autostart,
+    authTimeoutMs: config.whatsapp.selfAuthTimeoutMs,
+    chromePath: resolveChromePath(),
     minDelayMs: cfg.minDelayMs,
     maxDelayMs: cfg.maxDelayMs,
     perMinute: cfg.perMinute,

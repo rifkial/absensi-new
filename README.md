@@ -210,6 +210,7 @@ Untuk mode PUSH, isi IP server + `PUSH_PORT` di menu ADMS mesin. Bila `PUSH_AUTH
 ## WhatsApp nomor sendiri (scan QR)
 
 - Pilih Provider `Nomor sendiri` di Pengaturan > Notifikasi, Simpan, klik Hubungkan, scan QR dari WhatsApp HP (Perangkat Tertaut). Sesi persisten di `storage/whatsapp-session` (di-gitignore). Restart server dulu setelah update kode agar route `/api/whatsapp` + kolom `phone` aktif.
+- Server produksi butuh Chrome/Puppeteer. Jika muncul `Waiting failed: 30000ms exceeded`, set `WHATSAPP_AUTH_TIMEOUT_MS=120000` (atau lebih) dan pastikan path Chrome benar lewat `PUPPETEER_EXECUTABLE_PATH` (mis. `/home/www/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome`) atau `PUPPETEER_CACHE_DIR=/home/www/.cache/puppeteer`. Cek juga koneksi server ke `web.whatsapp.com`.
 - Semua kirim provider `self` antre FIFO: satu per satu + jeda acak + batas per menit/hari (anti-banned). Gagal self + gateway lengkap = fallback gateway otomatis.
 - Broadcast: isi Nomor Penerima dengan koma (`62812xxxxxxx, 62813xxxxxxx`) atau klik `Pilih dari karyawan` (nomor HP karyawan, langsung tersimpan). Uji `Kirim uji` memakai nomor pertama bila banyak.
 
