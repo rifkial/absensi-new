@@ -192,14 +192,20 @@ function normalizeTarget(target) {
   return `${digits}@c.us`;
 }
 
+// Path Chrome di server produksi. Dipakai hanya bila file benar-benar ada,
+// supayajalankan di lokal (path tidak ada) tetap memakai Chrome bawaan Puppeteer.
+const LIVE_CHROME_PATH = '/home/www/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome';
+
 function resolveChromePath() {
+  const configured = [];
   const raw = config.whatsapp.selfChromePath;
-  if (raw) {
-    const p = path.isAbsolute(raw) ? raw : path.join(config.root, raw);
-    return fs.existsSync(p) ? p : null;
+  if (raw) configured.push(path.isAbsolute(raw) ? raw : path.join(config.root, raw));
+  configured.push(LIVE_CHROME_PATH);
+  for (const candidate of configured) {
+    if (fs.existsSync(candidate)) return candidate;
   }
 
-  // Fallback: cari Chrome di PUPPETEER_CACHE_DIR bila path eksplisit tidak diisi.
+  // Fallback: cari Chrome di PUPPETEER_CACHE_DIR bila path eksplisit tidak ada.
   // Puppeteer sebenarnya sudah membaca env ini, tapi pencarian eksplisit
   // membantu bila versi Chrome yang terpasang berbeda dari revisi bawaan.
   const cacheDir = process.env.PUPPETEER_CACHE_DIR;
@@ -241,16 +247,20 @@ function ensureClient() {
     // (default 120s) agar tidak kembali ke batas 30s bawaan wwebjs.
     authTimeoutMs: config.whatsapp.selfAuthTimeoutMs,
 
-    puppeteer: {
-      headless: true,
-      executablePath: '/home/www/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome',
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-      ],
-      defaultViewport: null,
-    },
+    puppeteer: (function () {
+      const opts = {
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+        ],
+        defaultViewport: null,
+      };
+      const chromePath = resolveChromePath();
+      if (chromePath) opts.executablePath = chromePath;
+      return opts;
+    }()),
   });
 
   client.on('qr', async (qr) => {
