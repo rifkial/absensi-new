@@ -92,6 +92,9 @@
   // ------------------------------------------------------------------ Login
 
   function renderLogin() {
+    var eyeIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+    var eyeOffIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.86 21.86 0 0 1 5.06-6.06"></path><path d="M9.9 4.24A10.54 10.54 0 0 1 12 4c7 0 11 8 11 8a21.83 21.83 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+
     document.body.innerHTML =
       '<div class="login-page">' +
         '<div class="login-card">' +
@@ -105,7 +108,10 @@
             '</div>' +
             '<div class="field">' +
               '<label for="loginPassword">Password</label>' +
-              '<input type="password" id="loginPassword" name="password" autocomplete="current-password" required>' +
+              '<div class="password-wrap">' +
+                '<input type="password" id="loginPassword" name="password" autocomplete="current-password" required>' +
+                '<button type="button" class="password-toggle" id="togglePassword" aria-label="Tampilkan password" aria-pressed="false" title="Tampilkan password">' + eyeIcon + '</button>' +
+              '</div>' +
             '</div>' +
             '<button type="submit" class="btn primary" id="loginBtn">Masuk</button>' +
           '</form>' +
@@ -115,6 +121,17 @@
 
     var form = document.getElementById('loginForm');
     var button = document.getElementById('loginBtn');
+    var passwordInput = document.getElementById('loginPassword');
+    var togglePassword = document.getElementById('togglePassword');
+
+    togglePassword.addEventListener('click', function () {
+      var show = passwordInput.type === 'password';
+      passwordInput.type = show ? 'text' : 'password';
+      togglePassword.setAttribute('aria-pressed', show ? 'true' : 'false');
+      togglePassword.setAttribute('aria-label', show ? 'Sembunyikan password' : 'Tampilkan password');
+      togglePassword.setAttribute('title', show ? 'Sembunyikan password' : 'Tampilkan password');
+      togglePassword.innerHTML = show ? eyeOffIcon : eyeIcon;
+    });
 
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();

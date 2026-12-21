@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 
@@ -170,21 +171,65 @@ function createApp() {
     ? config.server.publicDir
     : path.join(config.root, config.server.publicDir);
 
+  function assetVersion(publicPath) {
+    try {
+      const rel = String(publicPath || '').replace(/^\/+/, '');
+      const abs = path.join(publicDir, rel);
+      if (!abs.startsWith(publicDir)) return '';
+      const st = fs.statSync(abs);
+      return String(Math.floor(st.mtimeMs));
+    } catch (_err) {
+      return String(Date.now());
+    }
+  }
+
+  function renderIndexHtml() {
+    const indexPath = path.join(publicDir, 'index.html');
+    let html = fs.readFileSync(indexPath, 'utf8');
+    // Tambahkan versi otomatis untuk aset lokal agar browser selalu ambil file terbaru.
+    html = html.replace(/(<(?:script|link)\b[^>]+(?:src|href)=["'])(\/(?:css|js)\/[^"'?#]+)(["'])/g, (m, a, url, b) => {
+      const v = assetVersion(url);
+      return v ? `${a}${url}?v=${v}${b}` : m;
+    });
+    return html;
+  }
+
+  function sendIndex(req, res, next) {
+    try {
+      const html = renderIndexHtml();
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.send(html);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // index.html selalu no-store agar daftar script + versi terbaru selalu terambil.
+  app.get(['/', '/index.html'], sendIndex);
+
   app.use(express.static(publicDir, {
     extensions: ['html'],
+    index: false,
     maxAge: config.isProduction ? '1h' : 0,
+    etag: true,
+    lastModified: true,
     setHeaders(res, filePath) {
-      // HTML selalu revalidate; script memakai query version untuk bypass cache CDN lama.
-      if (String(filePath).endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+      const p = String(filePath);
+      if (p.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      } else if (/\.(js|css|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|map)$/i.test(p)) {
+        // Aset lokal di-version lewat query (?v=mtime) saat disajikan dari index.html.
+        // maxAge tetap aman sebagai fallback; perubahan file menghasilkan URL baru.
+        res.setHeader('Cache-Control', config.isProduction ? 'public, max-age=3600, must-revalidate' : 'no-cache');
+      }
     },
   }));
 
-  // Fallback: ruta non-API dilayani index.html (untuk SPA sederhana).
-  app.get(/^\/(?!api|health|iclock).*/, (req, res, next) => {
-    res.sendFile(path.join(publicDir, 'index.html'), (err) => {
-      if (err) next();
-    });
-  });
+  // Fallback: route non-API dilayani index.html (untuk SPA sederhana).
+  app.get(/^\/(?!api|health|iclock).*/, sendIndex);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
