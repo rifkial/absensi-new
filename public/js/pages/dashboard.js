@@ -456,6 +456,64 @@
         .then(showSyncConfirm);
     }
 
+    function waitSyncDone(btn) {
+      var started = false;
+      var checks = 0;
+      var maxChecks = 300; // ~10 menit
+
+      function finish(st) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Sinkron Semua Mesin'; }
+        var msg = 'Sinkronisasi selesai.';
+        var lc = st && st.last_cycle;
+        if (lc) {
+          var parts = [];
+          if (lc.inserted) parts.push(App.formatNumber(lc.inserted) + ' log baru');
+          if (lc.failed) parts.push(App.formatNumber(lc.failed) + ' gagal');
+          if (lc.cloud && lc.cloud.enabled) {
+            parts.push(lc.cloud.ok
+              ? ('cloud ' + App.formatNumber(lc.cloud.inserted || 0) + ' baru')
+              : ('cloud gagal: ' + (lc.cloud.message || '')));
+          }
+          if (parts.length) msg = 'Sinkronisasi selesai: ' + parts.join(', ') + '.';
+          if (lc.failed > 0 && !lc.inserted) App.toast(msg, 'warning');
+          else App.toast(msg, 'success');
+        } else {
+          App.toast(msg, 'success');
+        }
+        load();
+      }
+
+      function poll() {
+        checks += 1;
+        api.get('/devices/status')
+          .then(function (res) {
+            var st = (res && res.data) || {};
+            if (st.running) started = true;
+            if (!st.running && (started || checks >= 3)) {
+              finish(st);
+              return;
+            }
+            if (checks >= maxChecks) {
+              if (btn) { btn.disabled = false; btn.textContent = 'Sinkron Semua Mesin'; }
+              App.toast('Sinkronisasi masih berjalan. Halaman dimuat ulang untuk cek status.', 'warning');
+              load();
+              return;
+            }
+            setTimeout(poll, 2000);
+          })
+          .catch(function () {
+            if (checks >= maxChecks) {
+              if (btn) { btn.disabled = false; btn.textContent = 'Sinkron Semua Mesin'; }
+              load();
+              return;
+            }
+            setTimeout(poll, 3000);
+          });
+      }
+
+      setTimeout(poll, 1500);
+    }
+
     function showSyncConfirm(cloudEnabled) {
       var cloudNote = cloudEnabled
         ? '<div class="callout success mt small"><strong>Fingerspot Cloud aktif.</strong> ' +
@@ -471,15 +529,21 @@
         confirmLabel: 'Mulai Sinkronisasi',
         onConfirm: function () {
           var btn = document.getElementById('btnSyncAll');
-          if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Sync...'; }
+          if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Sinkronisasi...'; }
 
           api.post('/devices/sync-all', { regenerate_days: 2, include_cloud: cloudEnabled })
             .then(function (res) {
               App.toast(res.message || 'Sinkronisasi berjalan di background.', 'info');
-              load();
+              if (res && res.queued === false && !res.running) {
+                // tidak ada yang dijalankan
+                if (btn) { btn.disabled = false; btn.textContent = 'Sinkron Semua Mesin'; }
+                load();
+                return;
+              }
+              waitSyncDone(btn);
             })
-            .catch(function (err) { App.toast(err.message, 'error'); })
-            .then(function () {
+            .catch(function (err) {
+              App.toast(err.message, 'error');
               if (btn) { btn.disabled = false; btn.textContent = 'Sinkron Semua Mesin'; }
             });
         },
