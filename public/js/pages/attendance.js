@@ -15,8 +15,22 @@
   var filters = { date: App.today(), from: App.startOfMonth(), to: App.today(), department_id: '', status: '', page: 1, per_page: 50 };
   var rows = [];
   var meta = {};
+  var deptInit = false;
+
+  function securityDeptId() {
+    var depts = (App.state.meta || {}).departments || [];
+    var d = depts.find(function (x) {
+      return /keamanan|security|satpam/i.test(String(x.name || '') + ' ' + String(x.code || ''));
+    });
+    return d ? String(d.id) : '';
+  }
 
   window.Pages.attendance = function (root) {
+    if (!deptInit) {
+      deptInit = true;
+      var secDept = securityDeptId();
+      if (secDept) filters.department_id = secDept;
+    }
     root.innerHTML =
       '<div class="card">' +
         '<div class="card-header">' +
@@ -213,6 +227,7 @@
         return '<div style="font-weight:500">' + esc(r.employee_name || '-') + '</div>' +
           '<div class="small faint">' + esc(r.department_name || '') + '</div>';
       } },
+      { key: 'shift_code', label: 'Shift', render: shiftCell },
       { key: 'device_user_id', label: 'PIN', mono: true },
       { key: 'first_in', label: 'Masuk', render: function (r) { return timeCell(r.first_in, r.late_minutes); } },
       { key: 'first_out', label: 'Pulang', render: function (r) { return timeCell(r.first_out, 0); } },
@@ -230,7 +245,7 @@
       } },
     ];
 
-    box.innerHTML = summaryHtml + App.table(columns, rows, {
+    box.innerHTML = summaryHtml + shiftBreakdown(rows) + App.table(columns, rows, {
       empty: 'Tidak ada data rekap untuk tanggal ' + App.fmtDate(filters.date) + '. Klik "Hitung Ulang Rekap" untuk membuat data.',
       emptyIcon: '&#128197;',
     });
@@ -238,6 +253,49 @@
     document.getElementById('attPager').innerHTML = '';
 
     bindRowActions();
+  }
+
+  function shiftCell(r) {
+    var dayType = r.schedule_day_type;
+    if (dayType && dayType !== 'kerja') {
+      return '<span class="badge ' + (dayType === 'libur' ? 'info' : 'warning') + '">' + esc(String(dayType).toUpperCase()) + '</span>';
+    }
+    if (!r.shift_code) return '<span class="faint">-</span>';
+    var jam = r.shift_start && r.shift_end
+      ? '<div class="small faint">' + esc(App.fmtTime(r.shift_start) + '-' + App.fmtTime(r.shift_end)) + '</div>'
+      : '';
+    return '<span class="nowrap"><strong>' + esc(r.shift_code) + '</strong>' + jam + '</span>';
+  }
+
+  function shiftBreakdown(list) {
+    var groups = {};
+    list.forEach(function (r) {
+      var dayType = r.schedule_day_type;
+      var code = dayType && dayType !== 'kerja'
+        ? String(dayType).toUpperCase()
+        : (r.shift_code || '-');
+      if (!groups[code]) {
+        var jam = r.shift_start && r.shift_end
+          ? ' (' + App.fmtTime(r.shift_start) + '-' + App.fmtTime(r.shift_end) + ')'
+          : '';
+        groups[code] = { code: code, label: (r.shift_name ? r.shift_name + ' ' : '') + jam.trim(), total: 0, hadir: 0, telat: 0, alpa: 0 };
+      }
+      var g = groups[code];
+      g.total += 1;
+      if (g[r.status] !== undefined) g[r.status] += 1;
+    });
+    var keys = Object.keys(groups);
+    if (!keys.length) return '';
+
+    var chips = keys.map(function (k) {
+      var g = groups[k];
+      var detail = 'Hadir ' + g.hadir + ' · Telat ' + g.telat + ' · Alpa ' + g.alpa;
+      return '<span class="badge info" title="' + escAttr(detail) + '">' +
+        esc(g.code) + (g.label ? ' ' + esc(g.label) : '') + ': ' + g.total + ' orang' +
+        '</span>';
+    }).join(' ');
+
+    return '<div class="callout"><strong>Pembagian Shift</strong> &nbsp;' + chips + '</div>';
   }
 
   function timeCell(value, lateMinutes) {
@@ -277,6 +335,7 @@
       { key: 'employee_code', label: 'Kode', mono: true },
       { key: 'name', label: 'Nama', render: function (r) { return esc(r.employee_name || '-'); } },
       { key: 'department_name', label: 'Unit Kerja', render: function (r) { return esc(r.department_name || '-'); } },
+      { key: 'shift_code', label: 'Shift', render: shiftCell },
       { key: 'first_in', label: 'Masuk', render: function (r) { return App.fmtTime(r.first_in); } },
       { key: 'first_out', label: 'Pulang', render: function (r) { return App.fmtTime(r.first_out); } },
       { key: 'late_minutes', label: 'Telat', align: 'right', render: function (r) {

@@ -27,6 +27,15 @@
     page: 1,
     per_page: 50,
   };
+  var deptInit = false;
+
+  function securityDeptId() {
+    var depts = (App.state.meta || {}).departments || [];
+    var d = depts.find(function (x) {
+      return /keamanan|security|satpam/i.test(String(x.name || '') + ' ' + String(x.code || ''));
+    });
+    return d ? String(d.id) : '';
+  }
 
   /**
    * Daftar format laporan.
@@ -42,6 +51,7 @@
     { key: 'lembur', label: 'Lembur per Karyawan', scope: 'range' },
     { key: 'rekap_kehadiran', label: 'Rekap Kehadiran per Karyawan', scope: 'range' },
     { key: 'ringkasan', label: 'Ringkasan per Hari', scope: 'range' },
+    { key: 'shift_keamanan', label: 'Rekap Shift Keamanan (per shift & tanggal)', scope: 'range' },
     { key: 'log_mentah', label: 'Log Absensi Mentah (seluruh scan)', scope: 'range' },
   ];
 
@@ -76,6 +86,11 @@
   }
 
   window.Pages.reports = function (root) {
+    if (!deptInit) {
+      deptInit = true;
+      var secDept = securityDeptId();
+      if (secDept) state.department_id = secDept;
+    }
     root.innerHTML =
       '<div class="card">' +
         '<div class="card-header">' +
@@ -104,7 +119,7 @@
 ['hadir', 'telat', 'dinas_luar', 'dinas_dalam', 'izin', 'sakit', 'cuti', 'alpa', 'belum', 'hari_libur'].map(function (s) {
     return '<option value="' + s + '">' + esc(App.STATUS_LABELS[s] || s) + '</option>';
               }).join('') +
-            '</select><span class="help" id="statusHelp">Hanya untuk Rekap Harian.</span></div>' +
+            '</select><span class="help" id="statusHelp">Untuk Rekap Harian &amp; Shift Keamanan.</span></div>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -204,9 +219,9 @@
     };
   }
 
-  // Filter status hanya dipakai Rekap Harian (baris = 1 karyawan 1 tanggal).
+  // Filter status hanya dipakai format berbasis baris harian.
   // Format agregat (bulanan/kehadiran/dll) selalu tampil penuh.
-  var STATUS_FORMATS = ['rekap_harian'];
+  var STATUS_FORMATS = ['rekap_harian', 'shift_keamanan'];
 
   function query(f) {
     var q = { format: f.format, page: state.page, per_page: state.per_page };
@@ -280,6 +295,7 @@
         { key: 'employee_code', label: 'Kode', mono: true },
         { key: 'employee_name', label: 'Nama' },
         { key: 'department_name', label: 'Unit Kerja' },
+        { key: 'shift_label', label: 'Shift', render: function (r) { return esc(r.shift_label || r.shift_code || '-'); } },
         { key: 'first_in', label: 'Masuk', render: function (r) { return App.fmtTime(r.first_in); } },
         { key: 'first_out', label: 'Pulang', render: function (r) { return App.fmtTime(r.first_out); } },
         { key: 'late_minutes', label: 'Telat', align: 'right', render: function (r) { return (Number(r.late_minutes) || 0) > 0 ? r.late_minutes + "'" : '-'; } },
@@ -346,6 +362,27 @@
         { key: 'metode', label: 'Verifikasi', render: function (r) { return esc(r.metode || '-'); } },
         { key: 'source', label: 'Sumber' },
         { key: 'work_code', label: 'Kode Kerja', mono: true },
+      ];
+    } else if (format === 'shift_keamanan') {
+      columns = [
+        { key: 'work_date', label: 'Tanggal', render: function (r) { return esc(App.fmtDate(r.work_date)); } },
+        { key: 'shift_code', label: 'Shift', render: function (r) {
+          return /^(LIBUR|CUTI|HARI_LIBUR)$/.test(String(r.shift_code))
+            ? '<span class="badge info">' + esc(r.shift_code) + '</span>'
+            : '<strong>' + esc(r.shift_code) + '</strong>';
+        } },
+        { key: 'shift_label', label: 'Jam Shift' },
+        { key: 'hadir', label: 'Hadir', align: 'right' },
+        { key: 'telat', label: 'Telat', align: 'right' },
+        { key: 'izin', label: 'Izin', align: 'right' },
+        { key: 'sakit', label: 'Sakit', align: 'right' },
+        { key: 'cuti', label: 'Cuti', align: 'right' },
+        { key: 'dinas_luar', label: 'Dinas Luar', align: 'right' },
+        { key: 'dinas_dalam', label: 'Dinas Dalam', align: 'right' },
+        { key: 'alpa', label: 'Alpa', align: 'right' },
+        { key: 'belum', label: 'Belum', align: 'right' },
+        { key: 'hari_libur', label: 'Libur', align: 'right' },
+        { key: 'total', label: 'Total', align: 'right' },
       ];
     } else {
       columns = [

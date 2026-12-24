@@ -155,6 +155,11 @@ test('day_type libur dari jadwal manual_libur', () => {
   assert.equal(result.status, STATUS.HARI_LIBUR);
 });
 
+test('day_type cuti dari jadwal shift keamanan', () => {
+  const result = computeDaily(base({ dayType: 'cuti', logs: [] }));
+  assert.equal(result.status, STATUS.CUTI);
+});
+
 test('tidak scan pada hari kerja yang sudah lewat berstatus alpa', () => {
   const result = computeDaily(base({ logs: [] }));
   assert.equal(result.status, STATUS.ALPA);

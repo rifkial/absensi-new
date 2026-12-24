@@ -234,9 +234,13 @@ function computeDaily({
     note: null,
   };
 
-  // 1) Hari libur / tidak masuk shift
+  // 1) Hari libur / cuti dari jadwal shift (tidak masuk shift)
   if (dayType === 'libur') {
     result.status = STATUS.HARI_LIBUR;
+    return result;
+  }
+  if (dayType === 'cuti') {
+    result.status = STATUS.CUTI;
     return result;
   }
 
@@ -739,6 +743,8 @@ async function list(query = {}) {
     JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
     LEFT JOIN departments dep ON dep.id = e.department_id
     LEFT JOIN positions pos ON pos.id = e.position_id
+    LEFT JOIN schedules sc ON sc.employee_id = d.employee_id AND sc.work_date = d.work_date
+    LEFT JOIN shifts sh ON sh.id = COALESCE(sc.shift_id, IF(sc.id IS NULL, e.shift_id, NULL))
     ${whereSql}
   `;
 
@@ -748,6 +754,9 @@ async function list(query = {}) {
     `SELECT
        d.id, d.employee_id, e.employee_code, e.name AS employee_name, e.device_user_id,
        dep.name AS department_name, pos.name AS position_name,
+       sc.day_type AS schedule_day_type,
+       sh.code AS shift_code, sh.name AS shift_name,
+       sh.start_time AS shift_start, sh.end_time AS shift_end,
        d.work_date,
        d.first_in, d.first_out, d.late_minutes, d.early_minutes,
        d.work_minutes, d.overtime_minutes, d.scan_count, d.status, d.is_auto, d.note

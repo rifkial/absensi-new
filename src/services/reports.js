@@ -66,6 +66,12 @@ const FORMAT_LIST = [
     hint: 'Jumlah hadir, telat, izin, sakit, alpa per tanggal untuk seluruh perusahaan.',
   },
   {
+    key: 'shift_keamanan',
+    label: 'Rekap Shift Keamanan (per shift & tanggal)',
+    scope: 'range',
+    hint: 'Rekap kehadiran per shift pada tiap tanggal: hadir, telat, izin, alpa, dan libur.',
+  },
+  {
     key: 'log_mentah',
     label: 'Log Absensi Mentah (seluruh scan)',
     scope: 'range',
@@ -106,6 +112,9 @@ async function buildDailyRows({ from, to, departmentId = null, employeeId = null
     `SELECT
        e.employee_code, e.device_user_id, e.name AS employee_name,
        dep.name AS department_name, pos.name AS position_name,
+       sc.day_type AS schedule_day_type,
+       sh.code AS shift_code, sh.name AS shift_name,
+       sh.start_time AS shift_start, sh.end_time AS shift_end,
        d.work_date,
        d.first_in, d.first_out, d.late_minutes, d.early_minutes,
        d.work_minutes, d.overtime_minutes, d.scan_count, d.status, d.note
@@ -113,6 +122,8 @@ async function buildDailyRows({ from, to, departmentId = null, employeeId = null
      JOIN employees e ON e.id = d.employee_id AND e.status = 'aktif'
      LEFT JOIN departments dep ON dep.id = e.department_id
      LEFT JOIN positions pos ON pos.id = e.position_id
+     LEFT JOIN schedules sc ON sc.employee_id = d.employee_id AND sc.work_date = d.work_date
+     LEFT JOIN shifts sh ON sh.id = COALESCE(sc.shift_id, IF(sc.id IS NULL, e.shift_id, NULL))
       WHERE ${where.join(' AND ')}
       ORDER BY e.name ASC, d.work_date ASC`,
     params
@@ -268,8 +279,18 @@ async function build(format, options = {}) {
   const from = useMonth ? `${month}-01` : toDate(options.from) || startOfMonth();
   const to = useMonth ? endOfMonth(`${month}-01`) : toDate(options.to) || today();
 
+  // Route memakai snake_case (department_id, employee_id), sedangkan builder
+  // memakai camelCase. Satukan di sini agar filter unit kerja bekerja di semua format.
+  const filter = {
+    ...options,
+    departmentId: options.departmentId ?? options.department_id ?? null,
+    employeeId: options.employeeId ?? options.employee_id ?? null,
+    from,
+    to,
+  };
+
   if (format === 'rekap_harian') {
-    const rows = await buildDailyRows({ ...options, from, to });
+    const rows = await buildDailyRows(filter);
     return {
       format,
       range: { from, to },
@@ -280,7 +301,7 @@ async function build(format, options = {}) {
   }
 
   if (format === 'rekap_bulanan') {
-    const rows = await buildMonthlyRows({ ...options, month: month || from.slice(0, 7) });
+    const rows = await buildMonthlyRows({ ...filter, month: month || from.slice(0, 7) });
     return {
       format,
       range: { month: month || from.slice(0, 7), from, to },
@@ -315,8 +336,8 @@ async function build(format, options = {}) {
   }
 
   if (format === 'per_karyawan') {
-    const summary = await attendanceService.summary({ from, to, departmentId: options.department_id });
-    const detail = await buildDailyRows({ from, to, departmentId: options.department_id, employeeId: options.employee_id, status: options.status });
+    const summary = await attendanceService.summary({ from, to, departmentId: filter.departmentId });
+    const detail = await buildDailyRows({ ...filter, departmentId: filter.departmentId, employeeId: filter.employeeId, status: options.status });
     const byEmployee = new Map();
 
     for (const row of detail) {
@@ -361,8 +382,35 @@ async function build(format, options = {}) {
     };
   }
 
+  if (format === 'shift_keamanan') {
+    const daily = await buildDailyRows(filter);
+    const grouped = new Map();
+    for (const row of daily) {
+      const code = row.schedule_day_type && row.schedule_day_type !== 'kerja'
+        ? row.schedule_day_type.toUpperCase()
+        : (row.shift_code || '-');
+      const key = `${row.work_date}|${code}`;
+      if (!grouped.has(key)) {
+        grouped.set(key, {
+          work_date: row.work_date,
+          shift_code: code,
+          shift_label: shiftLabel(row),
+          hadir: 0, telat: 0, izin: 0, sakit: 0, cuti: 0,
+          dinas_luar: 0, dinas_dalam: 0, alpa: 0, belum: 0, hari_libur: 0, total: 0,
+        });
+      }
+      const bucket = grouped.get(key);
+      if (Object.prototype.hasOwnProperty.call(bucket, row.status)) bucket[row.status] += 1;
+      bucket.total += 1;
+    }
+    const rows = [...grouped.values()].sort(
+      (a, b) => (b.work_date.localeCompare(a.work_date)) || a.shift_code.localeCompare(b.shift_code)
+    );
+    return { format, range: { from, to }, rows, columns: SHIFT_SECURITY_COLUMNS, meta: { total: rows.length } };
+  }
+
   if (format === 'ringkasan') {
-    const summary = await attendanceService.summary({ from, to, departmentId: options.department_id });
+    const summary = await attendanceService.summary({ from, to, departmentId: filter.departmentId });
     return {
       format,
       range: { from, to },
@@ -374,7 +422,7 @@ async function build(format, options = {}) {
   }
 
   if (format === 'lembur') {
-    const rows = await buildOvertimeRows({ ...options, from, to });
+    const rows = await buildOvertimeRows(filter);
     return {
       format,
       range: { from, to },
@@ -385,7 +433,7 @@ async function build(format, options = {}) {
   }
 
   if (format === 'rekap_kehadiran') {
-    const rows = await buildAttendanceRecapRows({ ...options, from, to });
+    const rows = await buildAttendanceRecapRows(filter);
     return {
       format,
       range: { from, to },
@@ -408,9 +456,27 @@ function formatDurasi(menit) {
   return h + ' jam ' + r + ' menit';
 }
 
+function formatShiftTime(value) {
+  if (!value) return null;
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(value));
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : formatTime(value);
+}
+
+function shiftLabel(row) {
+  if (row.schedule_day_type === 'libur' || row.schedule_day_type === 'cuti') {
+    return row.schedule_day_type.toUpperCase();
+  }
+  if (!row.shift_code) return '-';
+  const start = formatShiftTime(row.shift_start);
+  const end = formatShiftTime(row.shift_end);
+  const jam = start && end ? ` (${start}-${end})` : '';
+  return `${row.shift_code}${jam}`;
+}
+
 function decorateDailyRow(row) {
   return {
     ...row,
+    shift_label: shiftLabel(row),
     tanggal: row.work_date,
     hari: longDate(row.work_date),
     jam_masuk: formatTime(row.first_in),
@@ -468,6 +534,7 @@ const DAILY_COLUMNS = [
   { key: 'employee_name', header: 'Nama', width: 26 },
   { key: 'department_name', header: 'Departemen', width: 20 },
   { key: 'position_name', header: 'Jabatan', width: 18 },
+  { key: 'shift_label', header: 'Shift', width: 22 },
   { key: 'tanggal', header: 'Tanggal', width: 13 },
   { key: 'hari', header: 'Hari', width: 26 },
   { key: 'jam_masuk', header: 'Jam Masuk', width: 12 },
@@ -513,6 +580,23 @@ const RAW_COLUMNS = [
   { key: 'work_code', header: 'Kode Kerja', width: 12 },
   { key: 'device_name', header: 'Perangkat', width: 20 },
   { key: 'source', header: 'Sumber', width: 10 },
+];
+
+const SHIFT_SECURITY_COLUMNS = [
+  { key: 'work_date', header: 'Tanggal', width: 14 },
+  { key: 'shift_code', header: 'Shift', width: 12 },
+  { key: 'shift_label', header: 'Jam Shift', width: 22 },
+  { key: 'hadir', header: 'Hadir', width: 9 },
+  { key: 'telat', header: 'Telat', width: 9 },
+  { key: 'izin', header: 'Izin', width: 9 },
+  { key: 'sakit', header: 'Sakit', width: 9 },
+  { key: 'cuti', header: 'Cuti', width: 9 },
+  { key: 'dinas_luar', header: 'Dinas Luar', width: 13 },
+  { key: 'dinas_dalam', header: 'Dinas Dalam', width: 13 },
+  { key: 'alpa', header: 'Alpa', width: 9 },
+  { key: 'belum', header: 'Belum', width: 9 },
+  { key: 'hari_libur', header: 'Libur', width: 9 },
+  { key: 'total', header: 'Total', width: 10 },
 ];
 
 const SUMMARY_COLUMNS = [
@@ -701,6 +785,7 @@ function titleFor(format, range) {
     per_karyawan: 'LAPORAN REKAP PER KARYAWAN',
     lembur: 'LAPORAN LEMBUR PER KARYAWAN',
     rekap_kehadiran: 'REKAP KEHADIRAN KARYAWAN',
+    shift_keamanan: 'REKAP SHIFT KEAMANAN',
   };
   const period = range.month
     ? `${monthName(Number(range.month.slice(5, 7)))} ${range.month.slice(0, 4)}`
@@ -717,6 +802,7 @@ function sheetNameFor(format, range) {
     per_karyawan: 'Per Karyawan',
     lembur: 'Lembur',
     rekap_kehadiran: 'Rekap Kehadiran',
+    shift_keamanan: 'Rekap Shift Keamanan',
   };
   void range;
   return map[format] || 'Laporan';
@@ -732,6 +818,7 @@ function buildFilename(format, range) {
     per_karyawan: 'per-karyawan',
     lembur: 'lembur',
     rekap_kehadiran: 'rekap-kehadiran',
+    shift_keamanan: 'rekap-shift-keamanan',
   };
   return `absensi-${names[format] || format}-${stamp}.xlsx`;
 }
