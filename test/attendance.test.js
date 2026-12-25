@@ -186,19 +186,21 @@ test('scan paling awal menentukan jam masuk walau urutan acak', () => {
   assert.equal(String(result.firstIn).includes('08:00'), true);
 });
 
-test('hanya ada scan keluar, scan itu dipakai sebagai jam masuk', () => {
+test('hanya ada scan keluar, scan itu dipakai sebagai jam pulang (bukan digandakan ke masuk)', () => {
   const d = workdayPast();
-  // Sesuai perilaku yang disengaja: bila tidak ada scan masuk eksplisit,
-  // scan pertama apa pun dipakai sebagai jam masuk, dan dihitung telat.
+  // Satu scan saja tidak boleh digandakan jadi masuk=keluar.
+  // Jika state mesin menandakan keluar (dan waktunya dekat jam pulang),
+  // perlakukan sebagai check-out saja.
   const result = computeDaily(base({
     workDate: d,
     logs: scans(d, ['17:00'], [1]),
   }));
 
-  assert.equal(String(result.firstIn).includes('17:00'), true);
+  assert.equal(result.firstIn, null);
   assert.equal(String(result.firstOut).includes('17:00'), true);
-  assert.equal(result.lateMinutes, 540); // 17:00 - 08:00
-  assert.equal(result.status, STATUS.TELAT);
+  assert.equal(result.workMinutes, 0);
+  // Tidak ada scan masuk yang valid -> dihitung alpa (hari kerja sudah lewat).
+  assert.equal(result.status, STATUS.ALPA);
 });
 
 test('izin yang disetujui menutupi hari tanpa scan', () => {

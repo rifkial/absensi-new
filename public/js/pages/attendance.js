@@ -15,22 +15,8 @@
   var filters = { date: App.today(), from: App.startOfMonth(), to: App.today(), department_id: '', status: '', page: 1, per_page: 50 };
   var rows = [];
   var meta = {};
-  var deptInit = false;
-
-  function securityDeptId() {
-    var depts = (App.state.meta || {}).departments || [];
-    var d = depts.find(function (x) {
-      return /keamanan|security|satpam/i.test(String(x.name || '') + ' ' + String(x.code || ''));
-    });
-    return d ? String(d.id) : '';
-  }
 
   window.Pages.attendance = function (root) {
-    if (!deptInit) {
-      deptInit = true;
-      var secDept = securityDeptId();
-      if (secDept) filters.department_id = secDept;
-    }
     root.innerHTML =
       '<div class="card">' +
         '<div class="card-header">' +

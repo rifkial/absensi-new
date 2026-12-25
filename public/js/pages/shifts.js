@@ -416,7 +416,7 @@
     '3libur': { label: '3 Shift + Libur (bergilir)', slots: ['PAGI', 'SORE', 'MALAM', 'LIBUR'] },
     '3':      { label: '3 Shift tanpa libur', slots: ['PAGI', 'SORE', 'MALAM'] },
     '2':      { label: '2 Shift (Pagi / Malam)', slots: ['PAGI', 'MALAM'] },
-    'manual': { label: 'Manual (klik sel preview)', slots: [] },
+    'manual': { label: 'Manual (pilih shift sendiri, tanpa bergilir)', slots: [] },
   };
 
   var sec = {
@@ -426,6 +426,7 @@
     selected: {},
     preset: '3libur',
     slotShift: {},
+    manualShift: '',
     stagger: true,
     regen: true,
     month: App.today().slice(0, 7),
@@ -488,6 +489,16 @@
     var empIndex = sec.employees.indexOf(emp);
     var slots = SEC_PRESETS[sec.preset].slots;
     if (slots.length === 0) {
+      // Mode manual: pakai shift yang dipilih admin (sama untuk semua karyawan
+      // yang dipilih, TANPA rotasi/bergilir), kecuali sel yang diubah manual.
+      if (sec.manualShift) {
+        if (sec.manualShift === 'libur' || sec.manualShift === 'cuti') {
+          return { shift_id: null, day_type: sec.manualShift };
+        }
+        return { shift_id: Number(sec.manualShift), day_type: 'kerja' };
+      }
+      // Belum pilih shift manual: tampilkan jadwal tersimpan (kalau ada) agar
+      // bisa dilihat/diubah per sel tanpa rotasi.
       var sv = sec.saved[key];
       return sv
         ? { shift_id: sv.shift_id ? Number(sv.shift_id) : null, day_type: sv.day_type }
@@ -597,14 +608,29 @@
     var activeShifts = shifts.filter(function (s) { return Number(s.is_active) === 1; });
     var todayStr = App.today();
 
+    var isManual = sec.preset === 'manual';
     var slotSelects = ['PAGI', 'SORE', 'MALAM'].map(function (slot) {
-      return '<div class="field"><label>' + slot + '</label><select data-slot="' + slot + '">' +
+      return '<div class="field"><label>' + slot + '</label><select data-slot="' + slot + '"' + (isManual ? ' disabled' : '') + '>' +
         activeShifts.map(function (s) {
           return '<option value="' + s.id + '"' + (String(sec.slotShift[slot] || '') === String(s.id) ? ' selected' : '') + '>' +
             esc(s.code + ' - ' + s.name + ' (' + App.fmtTime(s.start_time) + '-' + App.fmtTime(s.end_time) + ')') + '</option>';
         }).join('') +
         '</select></div>';
     }).join('');
+
+    var manualShiftSelect =
+      '<div class="field" style="min-width:260px"><label>Shift Manual (tanpa bergilir)</label>' +
+        '<select id="secManualShift"' + (!isManual ? ' disabled' : '') + '>' +
+          '<option value="">' + (isManual ? '- Pilih shift / status -' : '- Aktifkan mode Manual -') + '</option>' +
+          '<option value="libur"' + (sec.manualShift === 'libur' ? ' selected' : '') + '>Hari Libur</option>' +
+          '<option value="cuti"' + (sec.manualShift === 'cuti' ? ' selected' : '') + '>Cuti</option>' +
+          activeShifts.map(function (s) {
+            return '<option value="' + s.id + '"' + (String(sec.manualShift || '') === String(s.id) ? ' selected' : '') + '>' +
+              esc(s.code + ' - ' + s.name + ' (' + App.fmtTime(s.start_time) + '-' + App.fmtTime(s.end_time) + ')') + '</option>';
+          }).join('') +
+        '</select>' +
+        '<span class="help">Pilih shift lalu terapkan ke karyawan & tanggal yang dipilih (semua sama, tidak diacak/bergilir). Bisa tetap diubah per sel di preview.</span>' +
+      '</div>';
 
     var p = sec.month.split('-');
     var lead = (new Date(Number(p[0]), Number(p[1]) - 1, 1).getDay() + 6) % 7;
@@ -666,9 +692,11 @@
             '</div>' +
           '</div>' +
           '<div class="divider"></div>' +
-          '<div class="field"><label>Penempatan Shift per Slot</label><div class="row" style="align-items:flex-end">' + slotSelects + '</div>' +
-            '<span class="help">Pola harian: ' + esc(SEC_PRESETS[sec.preset].slots.join(' → ') || 'manual per sel') +
-            '. Slot LIBUR disimpan sebagai Hari Libur pada jadwal karyawan.</span>' +
+          '<div class="field"><label>Penempatan Shift per Slot</label><div class="row" style="align-items:flex-end">' + slotSelects + manualShiftSelect + '</div>' +
+            '<span class="help">' + (isManual
+              ? 'Mode manual: pilih shift di atas untuk semua karyawan & tanggal terpilih (tanpa bergilir). Klik sel preview untuk beda shift per orang/tanggal.'
+              : 'Pola harian: ' + esc(SEC_PRESETS[sec.preset].slots.join(' → ')) + '. Slot LIBUR disimpan sebagai Hari Libur pada jadwal karyawan.') +
+            '</span>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -718,7 +746,7 @@
       '<div class="card mt">' +
         '<div class="card-header"><div><h2 class="card-title">Preview Jadwal</h2>' +
         '<p class="card-subtitle">' + emps.length + ' karyawan × ' + dates.length + ' tanggal = ' + (emps.length * dates.length) +
-        ' jadwal. Klik sel untuk menyesuaikan manual.</p></div>' +
+        ' jadwal. ' + (isManual ? 'Mode manual (tanpa bergilir): pilih shift di atas lalu klik sel bila ingin beda per orang/tanggal.' : 'Klik sel untuk menyesuaikan manual.') + '</p></div>' +
         '<div class="btn-group">' +
           '<button class="btn sm" id="secPrint"' + (!emps.length || !dates.length ? ' disabled' : '') + '>&#128424; Cetak</button>' +
           '<button class="btn sm" id="secResetOverrides">Reset Manual</button>' +
@@ -768,6 +796,14 @@
         paintSecurity();
       });
     });
+
+    var manualShift = el('secManualShift');
+    if (manualShift) {
+      manualShift.addEventListener('change', function () {
+        sec.manualShift = this.value;
+        paintSecurity();
+      });
+    }
 
     box.querySelectorAll('input[data-emp]').forEach(function (c) {
       c.addEventListener('change', function () {

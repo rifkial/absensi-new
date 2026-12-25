@@ -341,11 +341,26 @@ function computeDaily({
   if (result.firstIn) {
     const tolerance = shiftsService.toleranceOf(shift);
     const scheduledStart = timeToMinutes(shift.start_time, 0);
-    const actualIn = timeToMinutes(String(formatDateTime(result.firstIn)).slice(11, 16), 0);
+    let actualIn = timeToMinutes(String(formatDateTime(result.firstIn)).slice(11, 16), 0);
+
+    // Shift malam (lintas tengah malam, mis. 23:00-07:00):
+    // - scan 22:40 = datang lebih awal (selisih negatif) -> bukan telat
+    // - scan 23:20 = telat 20 menit
+    // - scan 00:30 (setelah tengah malam) = 90 menit setelah mulai -> telat
+    // Untuk kasus setelah tengah malam, actualIn kecil (00:30) harus dihitung
+    // sebagai hari berikutnya (+1440) agar selisihnya benar.
+    if (shiftsService.isOvernight(shift)) {
+      const endMin = timeToMinutes(shift.end_time, 0);
+      // Jika waktu scan berada di rentang awal hari (<= jam selesai shift),
+      // itu adalah scan masuk setelah tengah malam untuk shift malam.
+      if (actualIn <= endMin) {
+        actualIn += 1440;
+      }
+    }
 
     // Telat = scan masuk melewati jam mulai + toleransi shift.
-    // Shift malam (23:00-07:00): scan 23:20 dengan toleransi 15 = telat 20 menit.
-    // Scan masuk sebelum jam mulai (mis. 22:40) = datang awal, bukan telat.
+    // Scan masuk sebelum jam mulai (mis. 07:30 untuk jam 08:00) = datang awal,
+    // tetap dihitung sebagai check-in (bukan telat).
     const late = actualIn - scheduledStart;
     result.lateMinutes = late > tolerance ? late : 0;
     result.status = result.lateMinutes > 0 ? STATUS.TELAT : STATUS.HADIR;
@@ -394,23 +409,65 @@ function leaveNote(leave) {
 function applyScans(result, logs, shift) {
   if (logs.length === 0) return;
 
-  // Scan masuk: ambil log paling awal. Bila scan pertama jauh sebelum jam
-  // shift, tetap dipakai sebagai first_in.
+  // Pisahkan scan masuk/keluar berdasarkan log_state mesin.
   const ins = logs.filter((l) => isIn(l));
   const outs = logs.filter((l) => isOut(l));
 
   if (ins.length > 0) {
     result.firstIn = formatDateTime(ins[0].log_time);
-  } else {
-    // Tidak ada scan masuk eksplisit: pakai scan pertama apa saja.
-    result.firstIn = formatDateTime(logs[0].log_time);
   }
-
   if (outs.length > 0) {
     result.firstOut = formatDateTime(outs[outs.length - 1].log_time);
-  } else if (logs.length > 1) {
-    // Tidak ada scan keluar: pakai scan terakhir.
-    result.firstOut = formatDateTime(logs[logs.length - 1].log_time);
+  }
+
+  // Fallback untuk log yang state-nya tidak dikenali / semua tercatat sebagai tipe sama.
+  // Hanya berlaku bila ada lebih dari 1 scan agar tidak menghasilkan masuk=keluar.
+  if (logs.length > 1) {
+    if (!result.firstIn && !result.firstOut) {
+      // Semua state tidak dikenal: pakai scan pertama & terakhir.
+      result.firstIn = formatDateTime(logs[0].log_time);
+      result.firstOut = formatDateTime(logs[logs.length - 1].log_time);
+    } else if (result.firstIn && !result.firstOut) {
+      // Ada scan masuk tapi tidak ada scan keluar eksplisit: pakai scan terakhir
+      // sebagai pulang bila berbeda dari scan masuk (mesin yang menandai semua sebagai "in").
+      const last = formatDateTime(logs[logs.length - 1].log_time);
+      if (last !== result.firstIn) result.firstOut = last;
+    } else if (!result.firstIn && result.firstOut) {
+      // Ada scan keluar tapi tidak ada scan masuk eksplisit: pakai scan pertama
+      // sebagai masuk bila berbeda dari scan keluar.
+      const first = formatDateTime(logs[0].log_time);
+      if (first !== result.firstOut) result.firstIn = first;
+    }
+  }
+
+  // Satu log saja: biarkan hanya sisi yang sesuai (masuk saja / keluar saja),
+  // jangan digandakan ke sisi lain.
+
+  // Koreksi heuristik: mesin/import kadang memberi log_state salah
+  // (contoh: scan pagi 07:44 tercatat sebagai check_out/state 1).
+  // Bila hanya ada 1 scan, tentukan sisi (masuk/pulang) dari kedekatan waktu
+  // ke jam mulai/selesai shift.
+  if (logs.length === 1) {
+    const only = formatDateTime(logs[0].log_time);
+    const side = inferSingleScanSide(only, shift);
+    if (side === 'in') {
+      result.firstIn = only;
+      result.firstOut = null;
+    } else if (side === 'out') {
+      result.firstOut = only;
+      result.firstIn = null;
+    }
+  }
+
+  // Guard: jika hasil akhir sama persis (scan tunggal/duplikat), jangan tampilkan
+  // sebagai masuk+keluar pada waktu yang sama.
+  if (result.firstIn && result.firstOut && result.firstIn === result.firstOut) {
+    // Pertahankan sisi yang paling sesuai dengan log yang ada.
+    if (outs.length > 0 && ins.length === 0) {
+      result.firstIn = null;
+    } else {
+      result.firstOut = null;
+    }
   }
 
   if (result.firstIn && result.firstOut) {
@@ -464,6 +521,49 @@ function grossShiftMinutes(shift) {
   let total = end - start;
   if (total <= 0) total += 1440;
   return Math.max(0, total);
+}
+
+/**
+ * Untuk kasus hanya ada 1 scan (log_state mesin sering salah/terbalik),
+ * tentukan apakah scan itu lebih masuk akal sebagai "masuk" atau "pulang".
+ * - Bandingkan jarak menit ke jam mulai vs jam selesai shift.
+ * - Jika dekat jam mulai (atau sebelum mulai) -> masuk.
+ * - Jika dekat jam selesai (atau sesudah selesai) -> pulang.
+ * - Tanpa shift: default masuk (scan tunggal pagi lebih umum sebagai check-in).
+ */
+function inferSingleScanSide(timeStr, shift) {
+  if (!shift || !shift.start_time || !shift.end_time) return 'in';
+  const t = timeToMinutes(String(timeStr).slice(11, 16), 0);
+  if (t === null) return 'in';
+  const start = timeToMinutes(shift.start_time, 0);
+  const end = timeToMinutes(shift.end_time, 0);
+  const overnight = end <= start;
+
+  if (!overnight) {
+    // Jarak ke start/end dalam ruang menit hari yang sama.
+    // Scan sebelum start dianggap dekat start (datang lebih awal).
+    const distStart = Math.abs(t - start);
+    const distEnd = Math.abs(t - end);
+    // Jika scan jauh sebelum akhir shift (mis. 07:44 untuk 08:00-16:15), itu masuk.
+    // Jika scan jauh setelah mulai (mis. 16:19), itu pulang.
+    // Gunakan titik tengah sebagai pemutus sederhana.
+    if (t <= start) return 'in';
+    if (t >= end) return 'out';
+    return distStart <= distEnd ? 'in' : 'out';
+  }
+
+  // Shift malam (mis. 23:00-07:00): window kerja melintasi tengah malam.
+  // Anggap "masuk" jika dekat start (malam) atau sebelum tengah malam,
+  // "pulang" jika dekat end (pagi) atau setelah tengah malam sampai end.
+  // Pemetaan linear: waktu setelah end tapi sebelum start adalah area abu-abu;
+  // pilih yang lebih dekat.
+  const distToStart = Math.min(Math.abs(t - start), Math.abs(t + 1440 - start), Math.abs(t - (start - 1440)));
+  // jarak ke end (end ada di pagi hari)
+  const distToEnd = Math.min(Math.abs(t - end), Math.abs(t + 1440 - end));
+  // Heuristik tambahan: jam pagi (00:00-end+buffer) lebih mungkin pulang shift malam.
+  if (t <= end + 120) return 'out';
+  if (t >= start - 120) return 'in';
+  return distToStart <= distToEnd ? 'in' : 'out';
 }
 
 function minutesBetween(later, earlier) {
