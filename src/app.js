@@ -198,9 +198,13 @@ function createApp() {
     try {
       const html = renderIndexHtml();
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      // No-store + no-cache untuk browser, proxy, dan CDN agar index.html (daftar
+      // aset + versi ?v=mtime) selalu terbaru. Ini mencegah tampilan cache lama.
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
+      res.setHeader('Surrogate-Control', 'no-store');
+      res.setHeader('CDN-Cache-Control', 'no-store');
       res.send(html);
     } catch (err) {
       next(err);
