@@ -781,6 +781,8 @@
         '<p class="card-subtitle">' + emps.length + ' karyawan × ' + dates.length + ' tanggal = ' + (emps.length * dates.length) +
         ' jadwal. ' + (isManual ? 'Mode manual (tanpa bergilir): pilih shift di atas lalu klik sel bila ingin beda per orang/tanggal.' : 'Klik sel untuk menyesuaikan manual.') + '</p></div>' +
         '<div class="btn-group">' +
+          '<button class="btn sm" id="secTemplate">&#11015; Template Excel</button>' +
+          (canWrite ? '<button class="btn sm" id="secImport">&#11014; Import Excel</button><input type="file" id="secImportFile" accept=".xlsx,.xls" style="display:none">' : '') +
           '<button class="btn sm" id="secPrint"' + (!emps.length || !dates.length ? ' disabled' : '') + '>&#128424; Cetak</button>' +
           '<button class="btn sm" id="secResetOverrides">Reset Manual</button>' +
           '<button class="btn sm" id="secReloadSaved">&#8635; Muat Tersimpan</button>' +
@@ -914,6 +916,17 @@
 
     el('secPrint').addEventListener('click', secPrint);
 
+    var tplBtn = el('secTemplate');
+    if (tplBtn) tplBtn.addEventListener('click', secDownloadTemplate);
+    var impBtn = el('secImport');
+    var impFile = el('secImportFile');
+    if (impBtn && impFile) {
+      impBtn.addEventListener('click', function () { impFile.value = ''; impFile.click(); });
+      impFile.addEventListener('change', function () {
+        if (impFile.files && impFile.files[0]) secImportFile(impFile.files[0], impFile);
+      });
+    }
+
     el('secResetOverrides').addEventListener('click', function () {
       sec.overrides = {};
       paintSecurity();
@@ -1017,6 +1030,48 @@
           .catch(function (err) { App.toast(err.message, 'error'); });
       },
     });
+  }
+
+  function secDownloadTemplate() {
+    var from = (document.getElementById('secRangeFrom') && document.getElementById('secRangeFrom').value) || secDateList()[0] || App.today();
+    var to = (document.getElementById('secRangeTo') && document.getElementById('secRangeTo').value) || secDateList()[secDateList().length - 1] || from;
+    var btn = document.getElementById('secTemplate');
+    if (btn) { btn.disabled = true; btn.textContent = 'Mengunduh...'; }
+    api.download('/shifts/security-schedule/template', { from: from, to: to, department_id: sec.deptId || '' })
+      .then(function (res) {
+        var url = URL.createObjectURL(res.blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = res.filename || 'template-jadwal-keamanan.xlsx';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+        App.toast('Template jadwal keamanan diunduh.', 'success');
+      })
+      .catch(function (err) { App.toast('Gagal mengunduh template: ' + err.message, 'error'); })
+      .then(function () { if (btn) { btn.disabled = false; btn.innerHTML = '&#11015; Template Excel'; } });
+  }
+
+  function secImportFile(file, inputEl) {
+    var fd = new FormData();
+    fd.append('file', file);
+    var btn = document.getElementById('secImport');
+    if (btn) { btn.disabled = true; btn.textContent = 'Mengimpor...'; }
+    api.upload('/shifts/security-schedule/import', fd)
+      .then(function (res) {
+        var d = res.data || {};
+        App.toast('Import selesai: ' + (d.saved || 0) + ' jadwal disimpan' + (d.deleted ? ', ' + d.deleted + ' dihapus' : '') + (d.skipped ? ', ' + d.skipped + ' dilewati' : '') + '.', 'success');
+        return secLoadSaved();
+      })
+      .catch(function (err) {
+        var msg = err.message || 'Gagal import.';
+        if (err.details && err.details.total_errors) msg += ' (' + err.details.total_errors + ' error)';
+        App.toast(msg, 'error');
+        console.error('Import jadwal keamanan error:', err);
+      })
+      .then(function () {
+        if (btn) { btn.disabled = false; btn.innerHTML = '&#11014; Import Excel'; }
+        if (inputEl) inputEl.value = '';
+      });
   }
 
   function secPrint() {
