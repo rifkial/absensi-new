@@ -154,7 +154,12 @@
           '<p class="card-subtitle">Terapkan shift yang sama ke semua karyawan pada tanggal tertentu.</p></div></div>' +
           '<div class="card-body">' +
             '<div class="form-grid">' +
-              '<div class="field"><label>Tanggal <span class="req">*</span></label><input type="date" id="bkDate" value="' + esc(App.today()) + '"></div>' +
+              '<div class="field"><label>Tanggal <span class="req">*</span></label>' +
+                '<div style="display:flex;gap:6px;align-items:center;">' +
+                  '<input type="date" id="bkDate" value="' + esc(App.today()) + '" style="min-width:150px;">' +
+                  '<button type="button" class="btn" data-open-picker="bkDate" title="Buka kalender" aria-label="Buka kalender">&#128197;</button>' +
+                '</div>' +
+              '</div>' +
               '<div class="field"><label>Shift</label><select id="bkShift"><option value="">- (kosong) -</option>' +
                 (meta_.shifts || []).map(function (s) { return '<option value="' + s.id + '">' + esc(s.code + ' - ' + s.name) + '</option>'; }).join('') +
               '</select></div>' +
@@ -174,8 +179,18 @@
           '<p class="card-subtitle">Buat jadwal periode panjang mengikuti hari kerja shift masing-masing karyawan.</p></div></div>' +
           '<div class="card-body">' +
             '<div class="form-grid">' +
-              '<div class="field"><label>Dari <span class="req">*</span></label><input type="date" id="gsFrom" value="' + esc(App.today()) + '"></div>' +
-              '<div class="field"><label>Sampai <span class="req">*</span></label><input type="date" id="gsTo" value="' + esc(App.addDays(App.today(), 29)) + '"></div>' +
+              '<div class="field"><label>Dari <span class="req">*</span></label>' +
+                '<div style="display:flex;gap:6px;align-items:center;">' +
+                  '<input type="date" id="gsFrom" value="' + esc(App.today()) + '" style="min-width:150px;">' +
+                  '<button type="button" class="btn" data-open-picker="gsFrom" title="Buka kalender" aria-label="Buka kalender">&#128197;</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="field"><label>Sampai <span class="req">*</span></label>' +
+                '<div style="display:flex;gap:6px;align-items:center;">' +
+                  '<input type="date" id="gsTo" value="' + esc(App.addDays(App.today(), 29)) + '" style="min-width:150px;">' +
+                  '<button type="button" class="btn" data-open-picker="gsTo" title="Buka kalender" aria-label="Buka kalender">&#128197;</button>' +
+                '</div>' +
+              '</div>' +
               '<div class="field"><label>Unit Kerja</label><select id="gsDept"><option value="">Semua Unit Kerja</option>' +
                 (meta_.departments || []).map(function (d) { return '<option value="' + d.id + '">' + esc(d.name) + '</option>'; }).join('') +
               '</select></div>' +
@@ -211,6 +226,18 @@
             .then(function () { App.toast('Rekap untuk tanggal tersebut dihitung ulang.', 'success'); })
             .catch(function (err) { App.toast(err.message, 'error'); });
         },
+      });
+    });
+
+    box.querySelectorAll('[data-open-picker]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-open-picker');
+        var inp = document.getElementById(id);
+        if (!inp) return;
+        try {
+          if (typeof inp.showPicker === 'function') inp.showPicker();
+          else { inp.focus(); inp.click(); }
+        } catch (e) { try { inp.focus(); } catch (e2) {} }
       });
     });
 
@@ -730,10 +757,16 @@
           '</div></div>' +
           '<div class="card-body">' +
             calHtml +
-            '<div class="row mt" style="gap:8px">' +
-              '<input type="date" id="secRangeFrom" value="' + esc(dates[0] || App.today()) + '" style="width:auto">' +
+            '<div class="row mt" style="gap:8px;align-items:center;flex-wrap:wrap;">' +
+              '<div style="display:flex;gap:6px;align-items:center;">' +
+                '<input type="date" id="secRangeFrom" value="' + esc(dates[0] || App.today()) + '" style="width:auto">' +
+                '<button type="button" class="btn sm" data-open-picker="secRangeFrom" title="Buka kalender" aria-label="Buka kalender">&#128197;</button>' +
+              '</div>' +
               '<span class="faint">s.d.</span>' +
-              '<input type="date" id="secRangeTo" value="' + esc(dates[dates.length - 1] || App.today()) + '" style="width:auto">' +
+              '<div style="display:flex;gap:6px;align-items:center;">' +
+                '<input type="date" id="secRangeTo" value="' + esc(dates[dates.length - 1] || App.today()) + '" style="width:auto">' +
+                '<button type="button" class="btn sm" data-open-picker="secRangeTo" title="Buka kalender" aria-label="Buka kalender">&#128197;</button>' +
+              '</div>' +
               '<button class="btn sm primary" id="secFillRange">Isi Rentang</button>' +
               '<button class="btn sm" id="secMonthAll">Bulan Ini</button>' +
               '<button class="btn sm danger" id="secClearDates">Kosongkan</button>' +
@@ -832,6 +865,18 @@
         sec.overrides = {};
         paintSecurity();
         secLoadSaved();
+      });
+    });
+
+    box.querySelectorAll('[data-open-picker]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-open-picker');
+        var inp = document.getElementById(id);
+        if (!inp) return;
+        try {
+          if (typeof inp.showPicker === 'function') inp.showPicker();
+          else { inp.focus(); inp.click(); }
+        } catch (e) { try { inp.focus(); } catch (e2) {} }
       });
     });
 

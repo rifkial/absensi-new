@@ -58,6 +58,15 @@
     return '<button class="btn ' + (tab === key ? 'primary' : '') + '" data-tab="' + key + '">' + esc(label) + '</button>';
   }
 
+  function dateField(id, label, value) {
+    return '<div class="field"><label>' + esc(label) + '</label>' +
+      '<div style="display:flex;gap:6px;align-items:center;">' +
+        '<input type="date" id="' + esc(id) + '" value="' + esc(value) + '" style="min-width:150px;">' +
+        '<button type="button" class="btn" data-open-picker="' + esc(id) + '" title="Buka kalender" aria-label="Buka kalender">&#128197;</button>' +
+      '</div>' +
+    '</div>';
+  }
+
   function renderFilter() {
     var box = document.getElementById('attFilter');
     var meta_ = App.state.meta || { departments: [] };
@@ -65,7 +74,7 @@
     var controls;
     if (tab === 'board') {
       controls =
-        '<div class="field"><label>Tanggal</label><input type="date" id="fDate" value="' + esc(filters.date) + '"></div>' +
+        dateField('fDate', 'Tanggal', filters.date) +
         deptSelect(meta_) +
         '<div class="field" style="min-width:auto"><label>&nbsp;</label>' +
           '<div class="btn-group">' +
@@ -76,8 +85,8 @@
         '</div>';
     } else if (tab === 'daily') {
       controls =
-        '<div class="field"><label>Dari</label><input type="date" id="fFrom" value="' + esc(filters.from) + '"></div>' +
-        '<div class="field"><label>Sampai</label><input type="date" id="fTo" value="' + esc(filters.to) + '"></div>' +
+        dateField('fFrom', 'Dari', filters.from) +
+        dateField('fTo', 'Sampai', filters.to) +
         deptSelect(meta_) +
         '<div class="field"><label>Status</label><select id="fStatus">' +
           '<option value="">Semua Status</option>' +
@@ -87,8 +96,8 @@
         '</select></div>';
     } else {
       controls =
-        '<div class="field"><label>Dari</label><input type="date" id="fFrom" value="' + esc(filters.from) + '"></div>' +
-        '<div class="field"><label>Sampai</label><input type="date" id="fTo" value="' + esc(filters.to) + '"></div>' +
+        dateField('fFrom', 'Dari', filters.from) +
+        dateField('fTo', 'Sampai', filters.to) +
         '<div class="field grow"><label>&nbsp;</label><span class="help">Log mentah adalah setiap scan yang masuk dari mesin, termasuk scan yang tidak terhubung ke master karyawan.</span></div>';
     }
 
@@ -101,11 +110,29 @@
     var apply = document.getElementById('fApply');
     if (apply) apply.addEventListener('click', applyFilter);
 
-    // Auto-terapkan saat tanggal/select berubah agar tidak perlu klik tombol lagi.
-    // Blur setelah pilih tanggal supaya datepicker native langsung menutup (perilaku browser bisa berbeda).
+    // Tombol kalender: buka datepicker native saat diminta (untuk set manual tanpa klik field kecil).
+    box.querySelectorAll('[data-open-picker]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-open-picker');
+        var inp = document.getElementById(id);
+        if (!inp) return;
+        try {
+          if (typeof inp.showPicker === 'function') {
+            inp.showPicker();
+          } else {
+            inp.focus();
+            inp.click();
+          }
+        } catch (e) {
+          try { inp.focus(); } catch (e2) {}
+        }
+      });
+    });
+
+    // Auto-terapkan saat tanggal/select berubah. Jangan blur paksa agar
+    // perilaku native tetap normal; user bisa tutup manual (Esc/klik luar).
     box.querySelectorAll('input[type="date"], select').forEach(function (inp) {
       inp.addEventListener('change', function () {
-        try { inp.blur(); } catch (e) {}
         applyFilter();
       });
     });

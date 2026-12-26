@@ -111,8 +111,18 @@
                 return '<option value="' + f.key + '"' + (state.format === f.key ? ' selected' : '') + '>' + esc(f.label) + '</option>';
               }).join('') +
             '</select></div>' +
-            '<div class="field" id="wrapFrom"><label for="rpFrom">Dari Tanggal</label><input type="date" id="rpFrom" value="' + esc(state.from) + '"></div>' +
-            '<div class="field" id="wrapTo"><label for="rpTo">Sampai Tanggal</label><input type="date" id="rpTo" value="' + esc(state.to) + '"></div>' +
+            '<div class="field" id="wrapFrom"><label for="rpFrom">Dari Tanggal</label>' +
+              '<div style="display:flex;gap:6px;align-items:center;">' +
+                '<input type="date" id="rpFrom" value="' + esc(state.from) + '" style="min-width:150px;">' +
+                '<button type="button" class="btn" data-open-picker="rpFrom" title="Buka kalender" aria-label="Buka kalender">&#128197;</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="field" id="wrapTo"><label for="rpTo">Sampai Tanggal</label>' +
+              '<div style="display:flex;gap:6px;align-items:center;">' +
+                '<input type="date" id="rpTo" value="' + esc(state.to) + '" style="min-width:150px;">' +
+                '<button type="button" class="btn" data-open-picker="rpTo" title="Buka kalender" aria-label="Buka kalender">&#128197;</button>' +
+              '</div>' +
+            '</div>' +
             '<div class="field" id="wrapMonth"><label for="rpMonth">Bulan</label><input type="month" id="rpMonth" value="' + esc(state.month) + '"></div>' +
             '<div class="field"><label for="rpDept">Unit Kerja</label><select id="rpDept"><option value="">Semua</option></select></div>' +
             '<div class="field" id="wrapStatus"><label for="rpStatus">Status</label><select id="rpStatus"><option value="">Semua</option>' +
@@ -172,6 +182,19 @@
     if (csv) csv.addEventListener('click', function () { download('csv'); });
     if (gsheet) gsheet.addEventListener('click', syncGoogleSheet);
     if (print) print.addEventListener('click', printReport);
+
+    // Tombol kalender: buka datepicker native saat diminta.
+    Array.prototype.forEach.call(document.querySelectorAll('[data-open-picker]'), function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-open-picker');
+        var inp = document.getElementById(id);
+        if (!inp) return;
+        try {
+          if (typeof inp.showPicker === 'function') inp.showPicker();
+          else { inp.focus(); inp.click(); }
+        } catch (e) { try { inp.focus(); } catch (e2) {} }
+      });
+    });
 
     // Filter lain ikut refresh pratinjau saat diganti.
     ['rpDept', 'rpStatus', 'rpFrom', 'rpTo', 'rpMonth'].forEach(function (id) {
