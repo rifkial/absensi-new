@@ -191,11 +191,19 @@ router.get(
     });
     res.json({
       ok: true,
-      data: rows.map((l) => ({
-        ...l,
-        log_state_label: attendance.LOG_STATE[Number(l.log_state)] || l.log_state,
-        verify_mode_label: attendance.VERIFY_MODE[Number(l.verify_mode)] || l.verify_mode,
-      })),
+      data: rows.map((l) => {
+        const state = Number(l.log_state_display ?? l.log_state);
+        const label = attendance.LOG_STATE[state] || l.log_state;
+        const adjusted = Boolean(l.adjusted_early);
+        return {
+          ...l,
+          log_state: state,
+          log_state_raw: l.log_state_raw ?? l.log_state,
+          log_state_label: label ? (label === 'check_in' ? 'Masuk' : label === 'check_out' ? 'Pulang' : label === 'break_out' ? 'Istirahat Keluar' : label === 'break_in' ? 'Istirahat Masuk' : label === 'overtime_in' ? 'Lembur Masuk' : label === 'overtime_out' ? 'Lembur Pulang' : label) : l.log_state,
+          verify_mode_label: attendance.VERIFY_MODE[Number(l.verify_mode)] || l.verify_mode,
+          adjusted_early: adjusted,
+        };
+      }),
     });
   })
 );

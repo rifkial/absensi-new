@@ -892,7 +892,7 @@ async function getOne(employeeId, workDate) {
   const duty = await getDutyCheckin(employeeId, date);
   const holiday = await holidaysService.getByDate(date);
 
-  const logs = await db.queryAll(
+  const logsRaw = await db.queryAll(
     `SELECT l.id, l.log_time, l.log_state, l.verify_mode, l.work_code, l.source,
             d.name AS device_name
        FROM attendance_logs l
@@ -901,6 +901,38 @@ async function getOne(employeeId, workDate) {
       ORDER BY l.log_time ASC`,
     [employeeId, date]
   );
+
+  // Sesuaikan jenis scan untuk tampilan (scan sebelum jam masuk = Masuk).
+  const logs = logsRaw.map((l) => {
+    const row = { ...l, log_state_raw: l.log_state, log_state_display: Number(l.log_state) };
+    const sh = shift && shift.shift;
+    if (sh && sh.start_time && row.log_time) {
+      const t = String(formatDateTime(row.log_time)).slice(11, 16);
+      const scanMin = timeToMinutes(t, null);
+      const startMin = timeToMinutes(sh.start_time, 0);
+      const endMin = timeToMinutes(sh.end_time, 0);
+      if (scanMin !== null && startMin !== null && endMin !== null) {
+        const overnight = endMin <= startMin;
+        const earlyBeforeStart = overnight ? (scanMin < startMin && scanMin > endMin) : (scanMin < startMin);
+        if (earlyBeforeStart) {
+          row.log_state_display = 0;
+          row.adjusted_early = true;
+        }
+      }
+    }
+    const state = Number(row.log_state_display);
+    const key = LOG_STATE[state];
+    row.log_state = state;
+    row.log_state_label = key === 'check_in' ? 'Masuk'
+      : key === 'check_out' ? 'Pulang'
+      : key === 'break_out' ? 'Istirahat Keluar'
+      : key === 'break_in' ? 'Istirahat Masuk'
+      : key === 'overtime_in' ? 'Lembur Masuk'
+      : key === 'overtime_out' ? 'Lembur Pulang'
+      : (key || String(state));
+    row.verify_mode_label = VERIFY_MODE[Number(row.verify_mode)] || row.verify_mode;
+    return row;
+  });
 
   // URL foto dinas untuk admin (disajikan lewat endpoint attendance berizin).
   if (duty) {
@@ -1085,7 +1117,7 @@ async function rawLogs({ from, to, employeeId = null, deviceId = null, limit = 1
   const whereSql = `WHERE ${where.join(' AND ')}`;
   const max = Math.min(50000, Math.max(1, Number(limit) || 1000));
 
-  return db.queryAll(
+  const rows = await db.queryAll(
     `SELECT l.id, l.log_time, l.log_state, l.verify_mode, l.work_code, l.source,
             l.employee_id, e.name AS employee_name, e.employee_code, e.device_user_id,
             dev.name AS device_name
@@ -1097,6 +1129,56 @@ async function rawLogs({ from, to, employeeId = null, deviceId = null, limit = 1
       LIMIT ${max} OFFSET ${Math.max(0, Number(offset) || 0)}`,
     params
   );
+  return adjustRawLogStates(rows);
+}
+
+/**
+ * Sesuaikan jenis scan mentah untuk tampilan.
+ * Jika karyawan punya shift pada tanggal log dan waktu scan lebih awal dari
+ * jam masuk shift/pengaturan, tandai sebagai Masuk (check-in). Ini mencegah
+ * scan datang-lebih-awal tampil sebagai Pulang karena log_state mesin salah.
+ */
+async function adjustRawLogStates(rows) {
+  if (!rows || rows.length === 0) return rows;
+  const shiftCache = new Map();
+  const out = [];
+  for (const l of rows) {
+    const row = { ...l };
+    row.log_state_raw = row.log_state;
+    row.log_state_display = Number(row.log_state);
+
+    if (row.employee_id && row.log_time) {
+      const date = toDate(row.log_time);
+      if (date) {
+        const key = `${row.employee_id}:${date}`;
+        let resolved = shiftCache.get(key);
+        if (resolved === undefined) {
+          resolved = await resolveShift(row.employee_id, date);
+          shiftCache.set(key, resolved);
+        }
+        const shift = resolved && resolved.shift;
+        if (shift && shift.start_time) {
+          const t = String(formatDateTime(row.log_time)).slice(11, 16);
+          const scanMin = timeToMinutes(t, null);
+          const startMin = timeToMinutes(shift.start_time, 0);
+          const endMin = timeToMinutes(shift.end_time, 0);
+          if (scanMin !== null && startMin !== null && endMin !== null) {
+            const overnight = endMin <= startMin;
+            const earlyBeforeStart = overnight
+              ? (scanMin < startMin && scanMin > endMin)
+              : (scanMin < startMin);
+            if (earlyBeforeStart) {
+              // Datang lebih awal dari jam masuk = scan masuk.
+              row.log_state_display = 0;
+              row.adjusted_early = true;
+            }
+          }
+        }
+      }
+    }
+    out.push(row);
+  }
+  return out;
 }
 
 module.exports = {

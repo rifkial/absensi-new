@@ -101,6 +101,15 @@
     var apply = document.getElementById('fApply');
     if (apply) apply.addEventListener('click', applyFilter);
 
+    // Auto-terapkan saat tanggal/select berubah agar tidak perlu klik tombol lagi.
+    // Blur setelah pilih tanggal supaya datepicker native langsung menutup (perilaku browser bisa berbeda).
+    box.querySelectorAll('input[type="date"], select').forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        try { inp.blur(); } catch (e) {}
+        applyFilter();
+      });
+    });
+
     box.querySelectorAll('[data-nav]').forEach(function (b) {
       b.addEventListener('click', function () {
         var nav = Number(b.getAttribute('data-nav'));
@@ -393,8 +402,10 @@
       { key: 'device_user_id', label: 'PIN Mesin', mono: true },
       { key: 'log_state', label: 'Jenis Scan', render: function (r) {
         var s = Number(r.log_state);
-        var cls = s === 1 ? 'warning' : (s === 5 ? 'failed' : 'success');
-        return '<span class="badge ' + cls + '">' + esc(r.log_state_label || App.LOG_STATE_LABELS[s] || r.log_state) + '</span>';
+        var cls = (s === 1 || s === 16 || s === 5) ? 'warning' : 'success';
+        var label = r.log_state_label || App.LOG_STATE_LABELS[s] || r.log_state;
+        var extra = r.adjusted_early ? ' <span class="small faint" title="Disesuaikan: scan sebelum jam masuk">(lebih awal)</span>' : '';
+        return '<span class="badge ' + cls + '">' + esc(label) + '</span>' + extra;
       } },
       { key: 'verify_mode', label: 'Verifikasi', render: function (r) {
         return '<span class="small muted">' + esc(r.verify_mode_label || '-') + '</span>';
